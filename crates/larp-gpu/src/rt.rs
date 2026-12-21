@@ -341,7 +341,7 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
         None
     };
     const WHAT: &str = "ray tracing positions' pool";
-    let sparse = Sparse::new(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions);
+    let sparse = Sparse::new(size, POOL_CHUNK, D3D12_RESOURCE_STATE_COMMON, Class::Positions);
     let pool = match &sparse {
         Some(s) => {
             crate::host::note_buffer(WHAT, s.resource(), size);
@@ -729,7 +729,14 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
     Some(structure)
 }
 
-/// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
+/// Ordinary device-local buffers start in COMMON and implicitly promote on
+/// the first UAV access. Acceleration structures require their own state
+/// throughout their lifetime. This is independent of placed vs committed.
+fn initial_rt_buffer_state(first_use: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_STATES {
+    if first_use == D3D12_RESOURCE_STATE_UNORDERED_ACCESS { D3D12_RESOURCE_STATE_COMMON } else { first_use }
+}
+
+/// A device-local buffer that shaders may write, first used in `state`; `what` it is for, as
 /// `crate::host::note_buffer` logs it. Counted as ray tracing's (`crate::hostmem`): every
 /// caller is.
 #[track_caller]
@@ -739,6 +746,7 @@ fn buffer(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str) -> Option
 
 fn buffer_in(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str, kind: crate::heaps::Kind) -> Option<ID3D12Resource> {
     let host = host()?;
+    let state = initial_rt_buffer_state(state);
     // A piece of a heap of ours (`crate::heaps`): a build writes its
     // structure and uses its scratch as it likes, and the decoded inputs and
     // instance arrays are written before the build reads them.
@@ -847,7 +855,8 @@ impl Drop for PooledUav {
 
 /// Acquires a transient GPU buffer for RT instances, decoded inputs (`srv_decay = true`,
 /// transitions `UAV -> NON_PIXEL_SHADER_RESOURCE` and decays to `COMMON` after execute),
-/// or build scratch (`srv_decay = false`, remains `UNORDERED_ACCESS`).
+/// or build scratch (`srv_decay = false`, UAV within the build). Both
+/// decay to COMMON on completion of ExecuteCommandLists.
 fn take_transient_uav(size: u64, srv_decay: bool, what: &'static str) -> Option<PooledUav> {
     let need = size.max(256).next_multiple_of(256);
     if !crate::perf_flags::rt_transient_pool() {
@@ -878,8 +887,7 @@ fn take_transient_uav(size: u64, srv_decay: bool, what: &'static str) -> Option<
     }
     let poolable = need <= (32 << 20);
     let cap = if poolable { need.next_power_of_two().max(64 << 10) } else { need };
-    let initial = if srv_decay { D3D12_RESOURCE_STATE_COMMON } else { D3D12_RESOURCE_STATE_UNORDERED_ACCESS };
-    let res = buffer(cap, initial, what)?;
+    let res = buffer(cap, D3D12_RESOURCE_STATE_COMMON, what)?;
     // SAFETY: live buffer.
     let gpu = unsafe { res.GetGPUVirtualAddress() };
     Some(PooledUav { resource: Some(res), gpu, cap, srv_decay, poolable })
@@ -10172,6 +10180,21 @@ mod live_parts_tests {
         }
         assert_eq!(fast.free, slow);
         assert!(peak_gaps > 100 && refused > 1000);
+    }
+
+    #[test]
+    fn rt_buffers_promote_uavs_but_preserve_the_as_creation_contract() {
+        use super::initial_rt_buffer_state;
+        use windows::Win32::Graphics::Direct3D12::*;
+
+        assert_eq!(initial_rt_buffer_state(D3D12_RESOURCE_STATE_UNORDERED_ACCESS), D3D12_RESOURCE_STATE_COMMON);
+        for state in [
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+        ] {
+            assert_eq!(initial_rt_buffer_state(state), state);
+        }
     }
 
     #[test]

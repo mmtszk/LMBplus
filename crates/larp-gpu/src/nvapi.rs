@@ -868,7 +868,7 @@ pub(crate) fn run_op98_probe_on_tlas(
             D3D12_HEAP_TYPE_DEFAULT,
             256,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COMMON,
         )?;
         let out_rb = create_probe_buffer(
             device,
@@ -1018,7 +1018,7 @@ fn boot_self_test_rt_positions(device: &ID3D12Device) -> bool {
             D3D12_HEAP_TYPE_DEFAULT,
             131072,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COMMON,
         )?;
 
         // SAFETY: temporary upload buffers, BLAS/TLAS build, fence sync, and readback probe.
