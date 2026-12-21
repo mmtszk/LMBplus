@@ -1754,26 +1754,103 @@ impl StaticRawCpuCache {
     }
 }
 
+#[derive(Default)]
 struct StaticViewTableCache {
-    generation: u64,
     live_count: u32,
     last_heap: (usize, u64),
     multi_heap: bool,
-    sets: Box<[StaticViewSet; STATIC_VIEW_CACHE_SETS]>,
-    fast_sets: Box<[StaticViewFastSet]>,
+    storage: Option<StaticViewStorage>,
     raw_cpu: StaticRawCpuCache,
 }
 
-impl Default for StaticViewTableCache {
+/// Pure CPU lookup scratch. A generation travels with its backing allocation.
+/// The raw descriptor heap, held resources and dynamic slots stay with their list.
+struct StaticViewStorage {
+    generation: u64,
+    sets: Box<[StaticViewSet; STATIC_VIEW_CACHE_SETS]>,
+    fast_sets: Box<[StaticViewFastSet]>,
+}
+
+impl Default for StaticViewStorage {
     fn default() -> Self {
         Self {
             generation: 1,
-            live_count: 0,
-            last_heap: (0, 0),
-            multi_heap: false,
             sets: Box::new(std::array::from_fn(|_| StaticViewSet::default())),
             fast_sets: vec![StaticViewFastSet::default(); STATIC_VIEW_FAST_SETS].into_boxed_slice(),
-            raw_cpu: StaticRawCpuCache::default(),
+        }
+    }
+}
+
+/// Only completed lists may return these allocations. The cap bounds idle
+/// buffers, never the number of recording lists. No lock is held during
+/// lookup, insertion into a table or allocation of a new backing store.
+struct StaticViewPool {
+    limit: usize,
+    free: std::sync::Mutex<Vec<StaticViewStorage>>,
+}
+
+impl StaticViewPool {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            free: std::sync::Mutex::new(Vec::with_capacity(limit)),
+        }
+    }
+
+    fn take(&self) -> StaticViewStorage {
+        if self.limit != 0 {
+            let item = self.free.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            if let Some(item) = item {
+                return item;
+            }
+        }
+        StaticViewStorage::default()
+    }
+
+    fn give(&self, slot: &mut Option<StaticViewStorage>) {
+        let Some(storage) = slot else { return };
+        storage.invalidate();
+        if self.limit == 0 {
+            return;
+        }
+        // The guard drops before any overflow and its nested allocations.
+        let item = slot.take().unwrap();
+        let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
+        if free.len() < self.limit {
+            free.push(item);
+        }
+    }
+}
+
+fn static_view_pool() -> &'static StaticViewPool {
+    static POOL: std::sync::OnceLock<StaticViewPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        // Zero retains the original list-local allocation for its next epoch.
+        let limit = std::env::var("LARP_STATIC_VIEW_POOL")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(256);
+        tracing::info!(limit, "static views: idle CPU tables (LARP_STATIC_VIEW_POOL)");
+        StaticViewPool::new(limit)
+    })
+}
+
+impl StaticViewStorage {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            for set in self.sets.iter_mut() {
+                for way in &mut set.ways {
+                    way.generation = 0;
+                }
+            }
+            for set in self.fast_sets.iter_mut() {
+                for way in &mut set.ways {
+                    way.generation = 0;
+                }
+            }
+            self.generation = 1;
         }
     }
 }
@@ -1791,20 +1868,11 @@ impl StaticViewTableCache {
     }
 
     fn clear(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if self.generation == 0 {
-            for set in self.sets.iter_mut() {
-                for way in &mut set.ways {
-                    way.generation = 0;
-                }
-            }
-            for set in self.fast_sets.iter_mut() {
-                for way in &mut set.ways {
-                    way.generation = 0;
-                }
-            }
-            self.generation = 1;
-        }
+        self.clear_with(static_view_pool());
+    }
+
+    fn clear_with(&mut self, pool: &StaticViewPool) {
+        pool.give(&mut self.storage);
         self.live_count = 0;
         self.last_heap = (0, 0);
         self.multi_heap = false;
@@ -1818,11 +1886,12 @@ impl StaticViewTableCache {
         if !self.multi_heap && (self.last_heap.0 != addr || self.last_heap.1 == live_paging_id) {
             return;
         }
-        let generation = self.generation;
+        let Some(store) = self.storage.as_mut() else { return };
+        let generation = store.generation;
         let mut remaining = 0u32;
         let mut first_heap = (0usize, 0u64);
         let mut multi = false;
-        for set in self.sets.iter_mut() {
+        for set in store.sets.iter_mut() {
             for way in &mut set.ways {
                 if way.generation == generation {
                     if way.life.heap.0 == addr && way.life.heap.1 != live_paging_id {
@@ -1838,7 +1907,7 @@ impl StaticViewTableCache {
                 }
             }
         }
-        for set in self.fast_sets.iter_mut() {
+        for set in store.fast_sets.iter_mut() {
             for way in &mut set.ways {
                 if way.generation == generation {
                     if way.life.heap.0 == addr && way.life.heap.1 != live_paging_id {
@@ -1861,8 +1930,9 @@ impl StaticViewTableCache {
 
     #[inline]
     fn fast_lookup(&self, hash: u64, life: StaticViewLife, key: StaticViewFastKey) -> Option<u64> {
-        let set = &self.fast_sets[(hash as usize) & (STATIC_VIEW_FAST_SETS - 1)];
-        let generation = self.generation;
+        let store = self.storage.as_ref()?;
+        let set = &store.fast_sets[(hash as usize) & (STATIC_VIEW_FAST_SETS - 1)];
+        let generation = store.generation;
         for way in &set.ways {
             if way.generation == generation
                 && way.hash == hash
@@ -1877,8 +1947,9 @@ impl StaticViewTableCache {
 
     #[inline]
     fn fast_insert(&mut self, hash: u64, life: StaticViewLife, key: StaticViewFastKey, gpu: u64) {
-        let generation = self.generation;
-        let set = &mut self.fast_sets[(hash as usize) & (STATIC_VIEW_FAST_SETS - 1)];
+        let store = self.storage.get_or_insert_with(|| static_view_pool().take());
+        let generation = store.generation;
+        let set = &mut store.fast_sets[(hash as usize) & (STATIC_VIEW_FAST_SETS - 1)];
         let idx = if set.ways[0].generation != generation {
             0
         } else if set.ways[1].generation != generation {
@@ -1905,8 +1976,9 @@ impl StaticViewTableCache {
         views: &[larp_shader::emit::StaticView],
         keys: &[ResolvedSlotKey],
     ) -> Option<u64> {
-        let set = &self.sets[(hash as usize) & (STATIC_VIEW_CACHE_SETS - 1)];
-        let generation = self.generation;
+        let store = self.storage.as_ref()?;
+        let set = &store.sets[(hash as usize) & (STATIC_VIEW_CACHE_SETS - 1)];
+        let generation = store.generation;
         for way in &set.ways {
             if way.generation == generation
                 && way.hash == hash
@@ -1928,8 +2000,9 @@ impl StaticViewTableCache {
         keys: &[ResolvedSlotKey],
         gpu: u64,
     ) {
-        let generation = self.generation;
-        let set = &mut self.sets[(hash as usize) & (STATIC_VIEW_CACHE_SETS - 1)];
+        let store = self.storage.get_or_insert_with(|| static_view_pool().take());
+        let generation = store.generation;
+        let set = &mut store.sets[(hash as usize) & (STATIC_VIEW_CACHE_SETS - 1)];
         let idx = if set.ways[0].generation != generation {
             0
         } else if set.ways[1].generation != generation {
@@ -1953,8 +2026,9 @@ impl StaticViewTableCache {
 
     #[cfg(test)]
     fn live_len(&self) -> usize {
-        let generation = self.generation;
-        self.sets
+        let Some(store) = self.storage.as_ref() else { return 0 };
+        let generation = store.generation;
+        store.sets
             .iter()
             .flat_map(|s| s.ways.iter())
             .filter(|w| w.generation == generation)
@@ -18198,6 +18272,67 @@ mod nvapi_views_tests {
         cache.clear();
         assert_eq!(cache.fast_lookup(88, life2, key_v2), None);
         assert_eq!(cache.live_count, 0);
+    }
+
+    #[test]
+    fn static_view_pool_reuses_capacity_without_reviving_either_table_or_raw_slots() {
+        let pool = StaticViewPool::new(1);
+        let life = StaticViewLife { heap: (0x1234, 3), ..Default::default() };
+        let key = StaticViewFastKey::default();
+        let keys = [ResolvedSlotKey::Staged(42)];
+        for wrap in [false, true] {
+            let mut first = StaticViewTableCache::default();
+            first.insert(5, life, &[], &keys, 0x1111);
+            first.fast_insert(9, life, key, 0x2222);
+            first.raw_cpu.init_tried = true;
+            first.raw_cpu.next_slot = 1;
+            first.raw_cpu.slots.insert((7, 0, 64), 0);
+            first.raw_cpu.held_ptrs.insert(7);
+            let store = first.storage.as_mut().unwrap();
+            let ptr = store.sets[5].ways[0].keys.as_ptr();
+            if wrap {
+                // Leave entries tagged 1 and force the next epoch back to 1.
+                store.sets[5].ways[0].generation = 1;
+                store.fast_sets[9].ways[0].generation = 1;
+                store.generation = u64::MAX;
+            }
+            first.clear_with(&pool);
+            assert!(first.storage.is_none() && first.raw_cpu.init_tried);
+            assert!(first.raw_cpu.slots.is_empty() && first.raw_cpu.held_ptrs.is_empty());
+            assert_eq!(first.raw_cpu.next_slot, 0);
+            assert_eq!(first.live_count, 0);
+            assert_eq!(first.lookup(5, life, &[], &keys), None);
+            first.clear_with(&pool);
+            let mut next = StaticViewTableCache { storage: Some(pool.take()), ..Default::default() };
+            assert_eq!(ptr, next.storage.as_ref().unwrap().sets[5].ways[0].keys.as_ptr());
+            assert!(!next.raw_cpu.init_tried);
+            assert_eq!(next.lookup(5, life, &[], &keys), None);
+            assert_eq!(next.fast_lookup(9, life, key), None);
+            next.insert(5, life, &[], &keys, 0x3333);
+            next.fast_insert(9, life, key, 0x4444);
+            assert_eq!(next.lookup(5, life, &[], &keys), Some(0x3333));
+            assert_eq!(next.fast_lookup(9, life, key), Some(0x4444));
+            next.prune_heap(0x1234, 4);
+            assert_eq!(next.live_count, 0);
+        }
+    }
+
+    #[test]
+    fn static_view_pool_bounds_idle_storage_and_preserves_the_disabled_path() {
+        let off = StaticViewPool::new(0);
+        let mut a = Some(off.take());
+        let addr = a.as_ref().unwrap().sets.as_ptr();
+        off.give(&mut a);
+        assert_eq!(addr, a.as_ref().unwrap().sets.as_ptr());
+        let pool = StaticViewPool::new(1);
+        let mut b = Some(pool.take());
+        pool.give(&mut a);
+        pool.give(&mut b);
+        assert!(a.is_none() && b.is_none());
+        assert_eq!(pool.free.lock().unwrap().len(), 1);
+        let held = pool.take();
+        assert_eq!(addr, held.sets.as_ptr());
+        assert_ne!(addr, pool.take().sets.as_ptr());
     }
 
     #[test]
