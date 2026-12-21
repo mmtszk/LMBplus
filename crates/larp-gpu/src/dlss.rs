@@ -58,6 +58,8 @@ use crate::object::This;
 
 #[path = "dlss/mask_combine.rs"]
 mod mask_combine;
+#[cfg(feature = "diagnostics")]
+mod motion_probe;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
@@ -1776,6 +1778,8 @@ struct Feature {
     quality: i32,
     /// Persistent Ray Reconstruction camera matrices.
     camera: Mutex<[[[f32; 4]; 4]; 2]>,
+    #[cfg(feature = "diagnostics")]
+    motion_probe: motion_probe::Probe,
     idle_release: AtomicBool,
 }
 
@@ -2933,6 +2937,8 @@ fn make_feature(
         preset,
         quality,
         camera: Mutex::new([[[0.0; 4]; 4]; 2]),
+        #[cfg(feature = "diagnostics")]
+        motion_probe: motion_probe::Probe::default(),
         idle_release: AtomicBool::new(false),
     })
 }
@@ -3929,9 +3935,27 @@ fn dispatch_recorded(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
                                     frame, depth, render,
                                     trace_camera.unwrap_or_else(|| crate::rrraw::hit::Camera::from_lh(*camera)),
                                 )?;
-                                crate::rrraw::record_surface_chain(
+                                let _reflector = crate::rrraw::record_surface_chain(
                                     list, &trace, depth, &outputs.albedo, targets, title_jitter, frame.token, surface_key,
-                                )
+                                )?;
+                                #[cfg(feature = "diagnostics")]
+                                if frame.token.knobs.specmv {
+                                    // SAFETY: this is the live host resource from input(list, vectors)
+                                    // above, retained through evaluation and list execution.
+                                    let primary = unsafe { ID3D12Resource::from_raw_borrowed(&vectors) };
+                                    let inputs = primary.map(|primary_motion| crate::rrraw::guides::specular_motion::Inputs {
+                                        scene_depth: depth,
+                                        reflector: _reflector.as_ref(),
+                                        primary_motion,
+                                        hit_distance: targets.hit,
+                                        normals: targets.normals,
+                                    });
+                                    feature.motion_probe.record(list, motion_probe::Frame {
+                                        frame, dispatch, reset: feature.history.needs_reset(dispatch, reset),
+                                        render, camera: trace_camera.filter(|_| depth_inverted), scale, inputs,
+                                    });
+                                }
+                                Ok::<(), &'static str>(())
                             })();
                             if let Err(why) = result {
                                 crate::rrraw::state::boot_refused(frame, why);
@@ -5588,6 +5612,8 @@ mod rr_tests {
         bind_rr_guide_params(&map, guides, tex_c, true, true, &camera);
         bind_rr_guide_params(&map, guides, tex_c, false, true, &camera);
         assert_eq!(fake.entries.get("DLSSD.SpecularHitDistance").copied(), Some(0));
+        // Camera-only diagnostics must never replace a reflected object's motion.
+        assert!(!fake.entries.contains_key("GBuffer.SpecularMvec"));
     }
 
     #[test]
@@ -5760,6 +5786,8 @@ mod rr_tests {
                 preset: 0,
                 quality: 2,
                 camera: Mutex::new([[[0.0; 4]; 4]; 2]),
+                #[cfg(feature = "diagnostics")]
+                motion_probe: Default::default(),
                 idle_release: AtomicBool::new(false),
             })),
             refused: None,
@@ -5887,6 +5915,8 @@ mod sr_idle_tests {
             preset: 0,
             quality: 0,
             camera: Mutex::new([[[0.0; 4]; 4]; 2]),
+            #[cfg(feature = "diagnostics")]
+            motion_probe: Default::default(),
             idle_release: AtomicBool::new(false),
         })
     }
