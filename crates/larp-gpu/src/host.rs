@@ -15629,6 +15629,7 @@ impl Host {
         }) {
             self.settle(submitted, WHY_RUN);
         }
+        batch.texture_scope.clear();
         batch.refreshes.reuse();
         batch.index.reuse();
         batch.flicker = None;
@@ -16027,7 +16028,11 @@ impl Host {
                 }
                 // Its title barriers run, in this order: the layouts they
                 // leave are the textures' from here.
-                list.layouts_submitted();
+                if list.layouts_submitted(&mut batch.texture_scope) && late {
+                    // End the previous group before this run's sync list
+                    // and prelude. Keep all existing write marks aligned.
+                    ends.push(firsts[i]);
+                }
                 lists.push(Some((&*list.list).clone()));
                 if crate::mini_pix::stamps_waiting() {
                     let id = list.id();
@@ -16067,6 +16072,7 @@ impl Host {
             groups_of.push(ends.len());
             if late && list.ends_at_write() {
                 ends.push(lists.len());
+                batch.texture_scope.clear();
             }
         }
     }
@@ -17778,10 +17784,14 @@ impl HostList {
     /// The list is submitted, in the title's order: its textures are in
     /// the layouts its barriers leave them in
     /// (`crate::resource::HostTexture::stated`).
-    fn layouts_submitted(&self) {
-        for (copy, sub, layout, _) in self.rec_ref(false).entries.iter() {
+    fn layouts_submitted(&self, scope: &mut submit_batch::TextureScope) -> bool {
+        let rec = self.rec_ref(false);
+        let split = !rec.named.is_empty() && scope.split_before(|key| rec.named.contains_key(key));
+        for (copy, sub, layout, sync_after) in &rec.entries {
+            scope.note(std::sync::Arc::as_ptr(copy) as usize, *sync_after);
             copy.stated(*sub, *layout);
         }
+        split
     }
 
     /// The host layout `copy` is in at this point of the list's recording:
@@ -20109,6 +20119,7 @@ static WIDE_REFRESH: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::ato
 /// once, it is checked again only after a step that writes title memory.
 #[derive(Default)]
 struct Batch {
+    texture_scope: submit_batch::TextureScope,
     refreshes: Vec<Gathered>,
     flicker: Option<std::sync::Arc<crate::flicker_indirect::Submission>>,
     /// Where each copy (by address) is in `refreshes`: the list that makes
