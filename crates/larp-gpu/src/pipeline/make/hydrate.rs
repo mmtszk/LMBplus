@@ -51,7 +51,8 @@ impl Pass {
             || crate::uber_guard::enabled()
             || demand_only()
             || keep_graphics_pipelines()
-            || !keep_lasting_pipelines_enabled()
+            // Do not refill an intentionally limited warm set in the background.
+            || lasting_residency() != LastingResidency::All
         {
             return None;
         }

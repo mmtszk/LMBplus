@@ -153,7 +153,7 @@ The bundled launchers clear unknown inherited `LARP_*` variables and keep allowl
 | `LARP_OVERLAY_LEGACY` | `0`, `1` | `0` | `1` assigns F10 to the Classic Menu. F10 opens the Quick Side Panel by default and Shift+F10 opens the Classic Menu. |
 | `LARP_PREWARM_TIER` | `full`, `essential` | `full` in Auto | Controls how many shaders and pipelines are warmed at startup. Low RAM selects `essential`. |
 | `LARP_PACKFILE_CACHE` | `0`, `1` | `1` | Uses `shaders.data`, `shaders.index`, `blobs.data` and `blobs.index` for translated shaders and compiled pipelines under the cache root. |
-| `LARP_KEEP_LASTING_PIPELINES` | `0`, `1` | `0` at 32 GiB or less, `1` above 32 GiB | Retains blocking graphics pipelines in RAM. An explicit value overrides the host RAM tier. Low RAM disables retention of these pipelines. |
+| `LARP_KEEP_LASTING_PIPELINES` | `0`, `bakes`, `1` | `0` at 32 GiB or less, `1` above 32 GiB | Controls retention of blocking graphics pipelines. The optional `bakes` mode keeps one-time decoration bakes and skips idle hydration. Previously drawn pipelines still follow `LARP_KEEP_DRAWN_PIPELINES`. First-use waits, compute pipelines and commit safeguards are unchanged. |
 | `LARP_INFLATE_CACHE_MB` | `0..2048` (MiB) | `0` below 15,360 MiB, `192` through 32 GiB, `512` above 32 GiB, `768` at 48 GiB or more | Decoded DirectStorage zlib cache. At 16 GiB, Auto uses the engine's 192 MiB tier and Low RAM uses 0. |
 | `LARP_XMEM_LAZY_COMMIT` | `0`, `1` | `1` | Reserves section-backed memory and commits mapped views on demand. |
 | `LARP_DEEP_BARRIERS` | `0`, `1` | `1` | Narrows D3D12 Enhanced Barrier synchronization and access scopes. |

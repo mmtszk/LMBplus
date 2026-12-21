@@ -304,7 +304,7 @@ impl Pending {
         static INITIAL: std::sync::Once = std::sync::Once::new();
         INITIAL.call_once(refresh_drawn_commit_guard);
         !DRAWN_COMMIT_LOW.load(Ordering::Relaxed)
-            && ((keep_lasting_pipelines_enabled() && self.blocks_draw())
+            && (lasting_residency().keeps(self)
                 || (keep_drawn_pipelines_enabled() && drawn_before(&self.key)))
     }
 
@@ -414,15 +414,41 @@ const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 static QUAD_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 
-fn keep_lasting_pipelines_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LastingResidency {
+    Off,
+    Bakes,
+    All,
+}
+
+impl LastingResidency {
+    // This only chooses what to keep after warming. First use still observes
+    // blocks_draw(), including shadow and cull dependencies in every mode.
+    fn keeps(self, pending: &Pending) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Bakes => pending.bakes(),
+            Self::All => pending.blocks_draw(),
+        }
+    }
+}
+
+fn lasting_residency() -> LastingResidency {
+    static POLICY: OnceLock<LastingResidency> = OnceLock::new();
+    *POLICY.get_or_init(|| {
         let value = std::env::var("LARP_KEEP_LASTING_PIPELINES").ok();
         let low_memory = std::env::var("LARP_LOW_MEMORY").ok();
         let on = !offline_preload()
             && keep_lasting_pipelines_with_low_memory(value.as_deref(), low_memory.as_deref(), total_ram_mib);
-        tracing::info!(on, "pipelines: retain blocking graphics pipelines (LARP_KEEP_LASTING_PIPELINES)");
-        on
+        let policy = if !on {
+            LastingResidency::Off
+        } else if value.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("bakes")) {
+            LastingResidency::Bakes
+        } else {
+            LastingResidency::All
+        };
+        tracing::info!(on, ?policy, "pipelines: retain blocking graphics pipelines (LARP_KEEP_LASTING_PIPELINES)");
+        policy
     })
 }
 
@@ -4969,18 +4995,22 @@ mod tests {
     fn blocking_graphics_hydrate_blobs_unless_disabled_or_low_on_commit() {
         const CHILD: &str = "LARP_TEST_LASTING_RESIDENCY";
         let Ok(mode) = std::env::var(CHILD) else {
-            for mode in ["default", "off", "no-shadow-or-cull", "preload"] {
+            for mode in ["default", "off", "bakes", "hot-bakes", "no-shadow-or-cull", "preload", "preload-bakes"] {
                 let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
                 cmd.arg("--exact")
                     .arg("pipeline::make::tests::blocking_graphics_hydrate_blobs_unless_disabled_or_low_on_commit")
                     .env(CHILD, mode)
-                    .env("LARP_KEEP_DRAWN_PIPELINES", "0")
-                    .env("LARP_PRELOAD", if mode == "preload" { "1" } else { "0 " })
+                    .env("LARP_LOW_MEMORY", "0")
+                    .env("LARP_KEEP_DRAWN_PIPELINES", if mode == "hot-bakes" { "1" } else { "0" })
+                    .env("LARP_SEED_PIPELINES", "1")
+                    .env("LARP_PRELOAD", if mode.starts_with("preload") { "1" } else { "0 " })
                     .env_remove("LARP_KEEP_LASTING_PIPELINES")
                     .env_remove("LARP_SHADOW_WAIT")
                     .env_remove("LARP_CULL_FIRST");
                 if mode == "off" {
                     cmd.env("LARP_KEEP_LASTING_PIPELINES", "0");
+                } else if mode.ends_with("bakes") {
+                    cmd.env("LARP_KEEP_LASTING_PIPELINES", " Bakes ");
                 } else if mode == "no-shadow-or-cull" {
                     cmd.env("LARP_SHADOW_WAIT", "0").env("LARP_CULL_FIRST", "0");
                 }
@@ -5000,6 +5030,14 @@ mod tests {
         let shadow = marked("shadow", true, false);
         let cull = marked("cull", false, true);
         let plain = marked("plain", false, false);
+        let hot = marked("drawn-shadow", true, false);
+        if mode == "hot-bakes" {
+            let seed = Box::leak(hot.key.clone().into_boxed_str());
+            super::super::created::seed_pipelines(seed, "");
+        }
+        if mode.ends_with("bakes") {
+            assert!(shadow.blocks_draw() && cull.blocks_draw());
+        }
         assert!(!essential(&shadow, &std::collections::HashSet::new()));
         // Initialize the production guard before feeding known samples.
         assert!(!plain.keep_for_draws());
@@ -5007,7 +5045,8 @@ mod tests {
             apply_drawn_commit_guard(&SystemCommit { used: 0, limit: gib << 30 });
             for (p, expected) in [
                 (&plain, false),
-                (&bake, matches!(mode.as_str(), "default" | "no-shadow-or-cull")),
+                (&bake, matches!(mode.as_str(), "default" | "bakes" | "hot-bakes" | "no-shadow-or-cull")),
+                (&hot, matches!(mode.as_str(), "default" | "hot-bakes")),
                 (&shadow, mode == "default"),
                 (&cull, mode == "default"),
             ] {
