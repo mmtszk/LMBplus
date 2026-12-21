@@ -8,7 +8,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::alloc::{Layout, alloc, dealloc};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
@@ -32,6 +32,10 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
 
 use crate::{HleModule, hle_export};
+
+mod accounting;
+pub(crate) use accounting::vm_override;
+use accounting::{Band, Mode};
 
 const MIB: usize = 1 << 20;
 
@@ -285,6 +289,11 @@ pub extern "system" fn XMemVirtualAlloc(
         );
     }
     if !at.is_null() {
+        // Record the guest's commit request even when wcdemand reserved
+        // the host backing lazily. Physical mappings have their own charge.
+        if !placeholder {
+            accounting::placed(at as usize, base as usize, size, asked_kind, flags);
+        }
         larp_gpu::regions::reserved(at as usize, size, asked_kind, flags, asked_protect, !base.is_null());
         // Fixed coherent heaps still rely on write-watch. Existing reserves,
         // guards, placeholders and on-demand commits keep their original API.
@@ -396,7 +405,7 @@ const ALLOC_32BIT: u64 = 1 << 33;
 const HEADER: usize = 2 * size_of::<usize>();
 // Keep slab bases out of the header-prefixed heap allocation path. Returning
 // the base lets an exact 2 MiB multiple fit without pinning an extra page.
-static GUEST_SLABS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static GUEST_SLABS: LazyLock<Mutex<HashMap<usize, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn layout(size: usize, attributes: u64) -> Option<Layout> {
     // An alignment of at least 16 leaves room for the header.
@@ -492,7 +501,8 @@ fn alloc_guest_block(
     let fallback = if size >= DEFAULT_LARGE_PAGE_BYTES && layout.align() <= DEFAULT_LARGE_PAGE_BYTES {
         match try_slab(size) {
             Ok((ptr, rounded)) => {
-                GUEST_SLABS.lock().unwrap_or_else(|e| e.into_inner()).insert(ptr.as_ptr() as usize);
+                GUEST_SLABS.lock().unwrap_or_else(|e| e.into_inner()).insert(ptr.as_ptr() as usize, size);
+                accounting::allocated(size);
                 record_guest_commit(0, rounded, None);
                 return ptr.as_ptr().cast();
             }
@@ -507,6 +517,7 @@ fn alloc_guest_block(
     if block.is_null() {
         return block.cast();
     }
+    accounting::allocated(size);
     if fallback.is_some() {
         record_guest_commit(layout.size(), 0, fallback);
     }
@@ -530,19 +541,21 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
     // whole reservation, a slab, or a header-prefixed block.
     unsafe {
         if attributes & ALLOC_32BIT != 0 {
-            if VirtualFree(address, 0, MEM_RELEASE) != 0 {
+            if accounting::release(address, 0, MEM_RELEASE) != 0 {
                 physical().remove_reservation(address as usize);
             }
             return;
         }
         if (address as usize).is_multiple_of(larp_core::large_pages::DEFAULT_LARGE_PAGE_BYTES)
-            && GUEST_SLABS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(address as usize))
+            && let Some(size) = GUEST_SLABS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(address as usize))
         {
             larp_core::large_pages::free_virtual_alloc_large(std::ptr::NonNull::new_unchecked(address.cast()));
+            accounting::freed(size);
             return;
         }
         let user = address.cast::<u8>();
         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
+        accounting::freed(size - align);
         let base = user.sub(align);
         dealloc(
             base,
@@ -567,9 +580,10 @@ const PAGE: usize = 64 << 10;
 /// `commit`; all of them from the start in a section committed whole): once
 /// committed through any view, a page is committed for all.
 /// Then its bytes, which places hold a page, whether it was committed
-/// whole, and whether it is the alias pool's ([`alias_pool_pages`]).
+/// whole, whether it is the alias pool's ([`alias_pool_pages`]), and the
+/// guest bandwidth class, shared by all pages in the allocation.
 /// The alias pool's views stay reserved when mapped.
-struct Section(HANDLE, Box<[std::sync::atomic::AtomicU64]>, usize, Mutex<Places>, bool, bool);
+struct Section(HANDLE, Box<[std::sync::atomic::AtomicU64]>, usize, Mutex<Places>, bool, bool, Band);
 
 /// The count of pages the title asks for its alias pool, 0 when not known
 /// ([`alias_pool_pages`]).
@@ -723,6 +737,7 @@ struct Page {
 struct Physical {
     next_page: usize,
     pages: HashMap<usize, Page>,
+    usage: accounting::Usage,
     /// The title's reservations that take physical pages, by base: their
     /// length ([`Physical::wanted`]).
     reservations: BTreeMap<usize, usize>,
@@ -957,8 +972,10 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     );
     // Every page of a section committed whole is committed.
     let committed = (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(if whole { u64::MAX } else { 0 })).collect();
-    let section = Arc::new(Section(handle, committed, size, Mutex::default(), whole, pool));
+    let band = Band::from_flags(flags);
+    let section = Arc::new(Section(handle, committed, size, Mutex::default(), whole, pool, band));
     let mut physical = physical();
+    physical.usage.add(band, size);
     let first = physical.next_page;
     physical.next_page += n * FRAMES;
     for index in 0..n {
@@ -981,9 +998,19 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
         return 0;
     }
     let mut physical = physical();
+    let mut valid = true;
     for i in 0..n {
         // SAFETY: the title passes `n` page numbers.
-        physical.pages.remove(&unsafe { *pages.add(i) });
+        if let Some(page) = physical.pages.remove(&unsafe { *pages.add(i) }) {
+            physical.usage.free_page(page.section.6);
+        } else {
+            valid = false;
+        }
+    }
+    if !valid && accounting::mode() == Mode::Guest {
+        drop(physical);
+        unsafe { SetLastError(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER) };
+        return 0;
     }
     1
 }
@@ -1731,44 +1758,49 @@ pub struct WorkingSet {
     pub kernel_pool_limit: u32,
 }
 
-/// The title's budget and our process's commit as what it uses. No tools
-/// memory: a retail console.
-// shortcut: all fields are filled whatever the flags ask for, and use is
-// not split by bandwidth class (GPU-optimal use reads 0); track
-// allocations per class if a title budgets from that field.
-pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut WorkingSet) -> BOOL {
-    #[cfg(feature = "diagnostics")]
-    super::query_counts::count(super::query_counts::Query::WorkingSet(_which));
-    if out.is_null() {
-        return 0;
-    }
+const _: () = assert!(size_of::<WorkingSet>() == 80);
+
+/// The legacy approximation is also a fallback for unknown ABI versions.
+fn legacy_stats(gpu: usize, standard: usize) -> WorkingSet {
     let mut counters = PROCESS_MEMORY_COUNTERS {
         cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
         ..Default::default()
     };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
-    let (gpu_optimal, standard) = larp_gpu::console::current().title_memory();
-    let stats = WorkingSet {
-        title_limit: gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed),
+    WorkingSet {
+        title_limit: gpu + standard,
         title_used: counters.PagefileUsage,
-        gpu_optimal_limit: gpu_optimal,
+        gpu_optimal_limit: gpu,
         ..Default::default()
+    }
+}
+
+/// LARP_XMEM_STATS=shadow compares the ledgers but returns the old values.
+/// LARP_XMEM_STATS=legacy also bypasses guest VM import tracking.
+pub extern "system" fn XMemGetWorkingSetStatistics(which: u32, out: *mut WorkingSet) -> BOOL {
+    #[cfg(feature = "diagnostics")]
+    super::query_counts::count(super::query_counts::Query::WorkingSet(which));
+    if out.is_null() {
+        return 0;
+    }
+    let (gpu, standard) = larp_gpu::console::current().title_memory();
+    let standard = standard.saturating_sub(TRANSFERRED.load(Ordering::Relaxed));
+    let mode = if accounting::known_request(which) { accounting::mode() } else { Mode::Legacy };
+    let stats = match mode {
+        Mode::Guest => accounting::snapshot(which, gpu, standard),
+        Mode::Legacy | Mode::Shadow => legacy_stats(gpu, standard),
     };
-    // What the title is told, logged at the first asking and at every
-    // 1,024th: "used" is all the process has committed, the layer's own
-    // memory and the card's included (27 GB in one run's gameplay against a
-    // limit of 13.5 GB). A title that budgets its streaming from these two
-    // figures believes it is far over its limit.
-    // shortcut: the figure is not yet the title's own memory alone (its
-    // heaps and the pages it mapped); count those if this line shows the
-    // title asking.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
     if asked.is_multiple_of(1024) {
-        tracing::debug!(
+        let shadow = (mode == Mode::Shadow).then(|| accounting::snapshot(which, gpu, standard));
+        tracing::info!(
             asked = asked + 1,
-            which = _which,
+            which,
+            ?mode,
+            ?shadow,
+            pages = stats.physical_pages,
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
             "title memory: the title asked how much it uses"
@@ -1805,6 +1837,9 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 pub(crate) fn module() -> HleModule {
     #[cfg(feature = "diagnostics")]
     super::lifecycle::log_at_exit(super::query_counts::report);
+    if accounting::mode() == Mode::Shadow {
+        super::lifecycle::log_at_exit(accounting::report_shadow);
+    }
     larp_gpu::regions::mapped_pages_from(mapped_pages);
     HleModule {
         name: "xmem",
@@ -1844,13 +1879,13 @@ mod guest_page_tests {
             user.add(size - 1).write(0xa5);
             assert_eq!(user.add(size - 1).read(), 0xa5);
         }
-        let large = GUEST_SLABS.lock().unwrap().contains(&(block as usize));
+        let large = GUEST_SLABS.lock().unwrap().contains_key(&(block as usize));
         println!("guest slab: {}", if large { "2 MiB pages" } else { "standard fallback" });
         if large {
             assert!((block as usize).is_multiple_of(DEFAULT_LARGE_PAGE_BYTES));
         }
         XMemFreeDefault(block, 0);
-        assert!(!GUEST_SLABS.lock().unwrap().contains(&(block as usize)));
+        assert!(!GUEST_SLABS.lock().unwrap().contains_key(&(block as usize)));
         if std::env::var("LARP_GUEST_LARGE_PAGES").as_deref() == Ok("0") {
             assert!(!large);
         }
@@ -1942,7 +1977,7 @@ mod guest_page_tests {
             )
         };
         assert!(!handle.is_null());
-        let section = Arc::new(Section(handle, Box::new([]), PAGE, Mutex::new(Places::default()), false, true));
+        let section = Arc::new(Section(handle, Box::new([]), PAGE, Mutex::new(Places::default()), false, true, Band::Gpu));
         let mut phys = Physical::default();
         let base = 0x20_0000;
         let fresh = (base + 2 * PAGE, base + 3 * PAGE);
@@ -2000,7 +2035,7 @@ mod physical_page_tests {
             )
         };
         assert!(!handle.is_null());
-        Arc::new(Section(handle, Box::new([]), PAGE, Mutex::new(Places::default()), false, true))
+        Arc::new(Section(handle, Box::new([]), PAGE, Mutex::new(Places::default()), false, true, Band::Gpu))
     }
 
     #[test]

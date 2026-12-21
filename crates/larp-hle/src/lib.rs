@@ -125,7 +125,9 @@ impl ImportResolver for HleResolver {
         }
         match self.host.resolve(dll, symbol) {
             Some(address) => Resolution::Found {
-                address: spin_floor::enter_override(dll, symbol).unwrap_or(address),
+                address: spin_floor::enter_override(dll, symbol)
+                    .or_else(|| modules::xmem::vm_override(dll, symbol))
+                    .unwrap_or(address),
                 provenance: Provenance::Host,
             },
             None => Resolution::Missing,
