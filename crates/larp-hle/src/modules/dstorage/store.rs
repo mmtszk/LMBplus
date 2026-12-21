@@ -189,15 +189,14 @@ impl Hasher for KeyHasher {
 pub(super) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<KeyHasher>>;
 type IndexMap = FastMap<Key, Loc>;
 
-/// Lock-free 2-way direct-mapped fingerprint table (~512 KiB RAM) used by
-/// adaptive 2-hit admission so one-hit large blocks never pollute the SSD once
-/// the cache fills past `ADAPTIVE_FILTER_PCT`.
-struct GhostFilter {
+/// Lock-free two-way fingerprint table (~512 KiB per enabled cache).
+/// Only hints at reuse. Data lookups still require a matching full key.
+pub(super) struct GhostFilter {
     slots: Box<[AtomicU64]>,
 }
 
 impl GhostFilter {
-    fn new(enabled: bool) -> Self {
+    pub(super) fn new(enabled: bool) -> Self {
         let count = if enabled { GHOST_SLOTS } else { 0 };
         let slots = (0..count).map(|_| AtomicU64::new(0)).collect::<Vec<_>>().into_boxed_slice();
         Self { slots }
@@ -212,7 +211,13 @@ impl GhostFilter {
         let h1 = fnv(&key.0);
         let mut h2_hasher = KeyHasher::default();
         key.hash(&mut h2_hasher);
-        let h2 = h2_hasher.finish();
+        self.admit_hashes(h1, h2_hasher.finish())
+    }
+
+    pub(super) fn admit_hashes(&self, h1: u64, h2: u64) -> bool {
+        if self.slots.is_empty() {
+            return true;
+        }
         let tag = h2 | 1;
         let mask = self.slots.len() - 1;
         let i0 = (h1 as usize) & mask;

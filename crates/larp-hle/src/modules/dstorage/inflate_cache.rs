@@ -206,15 +206,30 @@ fn shard(key: &Key) -> &'static Mutex<Shard> {
     &shards[shard_index(key)]
 }
 
-// For offline cache-policy replay only. Never log the compressed data,
-// path, offset or a title address. No trace in normal release builds.
-#[cfg(feature = "diagnostics")]
+// Reuse hint and diagnostics only. Never log the compressed data, path,
+// offset or a title address. No access trace in normal release builds.
 fn access_id(key: &Key) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault};
     BuildHasherDefault::<super::store::KeyHasher>::default().hash_one(key)
 }
 
-fn count(hit: bool, size: usize, memory: bool) {
+fn admit(key: &Key, filter: Option<&super::store::GhostFilter>) -> bool {
+    if key.size < 64 << 10 || key.generation().is_none() {
+        return true;
+    }
+    let Some(filter) = filter else { return true };
+    let id = access_id(key);
+    filter.admit_hashes(id, id.rotate_right(21))
+}
+
+fn admission_filter() -> Option<&'static super::store::GhostFilter> {
+    static FILTER: OnceLock<Option<super::store::GhostFilter>> = OnceLock::new();
+    FILTER.get_or_init(|| {
+        (std::env::var("LARP_INFLATE_TWO_HIT").as_deref() == Ok("1")).then(|| super::store::GhostFilter::new(true))
+    }).as_ref()
+}
+
+fn count(hit: bool, size: usize, memory: bool, bypass: bool) {
     static REPORT: OnceLock<bool> = OnceLock::new();
     if !*REPORT.get_or_init(|| std::env::var("LARP_INFLATE_STATS").as_deref() == Ok("1")) {
         return;
@@ -223,9 +238,14 @@ fn count(hit: bool, size: usize, memory: bool) {
     static MEMORY: AtomicU64 = AtomicU64::new(0);
     static HITS: AtomicU64 = AtomicU64::new(0);
     static BYTES: AtomicU64 = AtomicU64::new(0);
+    static BYPASS: AtomicU64 = AtomicU64::new(0);
+    static BYPASS_BYTES: AtomicU64 = AtomicU64::new(0);
     if hit {
         HITS.fetch_add(1, Relaxed);
         BYTES.fetch_add(size as u64, Relaxed);
+    } else if bypass {
+        BYPASS.fetch_add(1, Relaxed);
+        BYPASS_BYTES.fetch_add(size as u64, Relaxed);
     }
     if memory {
         MEMORY.fetch_add(1, Relaxed);
@@ -237,6 +257,8 @@ fn count(hit: bool, size: usize, memory: bool) {
             memory = MEMORY.load(Relaxed),
             hits = HITS.load(Relaxed),
             reused_mb = BYTES.load(Relaxed) >> 20,
+            bypass = BYPASS.load(Relaxed),
+            bypass_mb = BYPASS_BYTES.load(Relaxed) >> 20,
             "dstorage: zlib reuse"
         );
     }
@@ -307,15 +329,19 @@ fn lookup_with_limit(request: &Request, limit: usize) -> Lookup {
     let key = Key { source, size };
     let bucket = shard(&key);
     let hit = bucket.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+    // On a first cold file access decode into the original destination.
+    // Keep the existing CLOCK second chance for every resident entry.
+    let bypass = hit.is_none() && !admit(&key, admission_filter());
     #[cfg(feature = "diagnostics")]
     tracing::trace!(
         target: "larp_hle::inflate_access",
         id = access_id(&key), shard = shard_index(&key), generation = key.generation().unwrap_or(0),
         size, input = request.source_size, hit = hit.is_some(), "zlib access"
     );
-    count(hit.is_some(), size as usize, memory);
+    count(hit.is_some(), size as usize, memory, bypass);
     match hit {
         Some(data) => Lookup::Hit(data),
+        None if bypass => Lookup::Direct,
         None => Lookup::Miss(Miss { key, bucket, limit }),
     }
 }
@@ -387,6 +413,26 @@ mod tests {
         assert_ne!(access_id(&a), access_id(&Key { size: a.size + 1, ..a }));
         assert!(shard_index(&a) < SHARDS);
         assert!(std::ptr::eq(shard(&a), &CACHE.get().unwrap()[shard_index(&a)]));
+    }
+
+    #[test]
+    fn two_hit_only_changes_admission_of_large_file_misses() {
+        let filter = super::super::store::GhostFilter::new(true);
+        let file = Key { size: 64 << 10, ..file_key(55, 4096) };
+        assert!(admit(&file, None));
+        assert!(admit(&Key { size: file.size - 1, ..file }, Some(&filter)));
+        assert!(admit(&Key { source: Source::Memory([0; 32]), ..file }, Some(&filter)));
+        assert!(!admit(&file, Some(&filter)));
+        assert!(admit(&file, Some(&filter)));
+        let reopened = Key { size: file.size, ..file_key(56, 4096) };
+        assert!(!admit(&reopened, Some(&filter)));
+        assert!(!admit(&Key { size: file.size * 2, ..file }, Some(&filter)));
+        // Even a positive hint cannot replace exact key matching.
+        let mut shard = Shard::default();
+        shard.insert(file, Arc::new(vec![9; file.size as usize]), MIB, &mut Vec::new());
+        assert!(admit(&reopened, Some(&filter)));
+        assert!(shard.get(&reopened).is_none());
+        assert_eq!(shard.get(&file).unwrap()[0], 9);
     }
 
     #[test]
