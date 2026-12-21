@@ -1,3 +1,8 @@
 /target
 **/*.rs.bk
 
+/GDKX/
+/streamline-sdk-v2.14.16/
+/streamline-sdk-v2.14.16.zip
+/AGENTS.md
+
