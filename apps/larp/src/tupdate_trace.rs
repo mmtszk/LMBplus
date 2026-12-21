@@ -45,6 +45,7 @@ static REPORT_AT: AtomicU64 = AtomicU64::new(0);
 static REPORT_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 static EXITED: AtomicBool = AtomicBool::new(false);
 static RING: AtomicUsize = AtomicUsize::new(0);
+static MAIN_TIMELINE: AtomicBool = AtomicBool::new(false);
 static MIN_TICKS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -205,7 +206,12 @@ impl Shard {
     }
 
     fn trace(&self, start: u64, end: u64, subject: usize, key: u32, detail: u32, ticks: u64) {
-        if retains(key, end.saturating_sub(start), self.min_ticks.load(Relaxed)) {
+        let keep = if MAIN_TIMELINE.load(Relaxed) {
+            main_span(key, self.tid.load(Relaxed), MAIN_TID.load(Relaxed))
+        } else {
+            retains(key, end.saturating_sub(start), self.min_ticks.load(Relaxed))
+        };
+        if keep {
             self.event(start, end, subject, key, detail);
         } else {
             self.filtered
@@ -241,8 +247,12 @@ fn shard() -> Option<&'static Shard> {
         let index = slot.get().unwrap_or_else(|| {
             let index = NEXT.fetch_add(1, Relaxed);
             if let Some(shard) = TABLES.get(index) {
-                shard.claim(RING.load(Relaxed), MIN_TICKS.load(Relaxed));
-                shard.tid.store(unsafe { GetCurrentThreadId() }, Release);
+                let tid = unsafe { GetCurrentThreadId() };
+                let main = MAIN_TID.load(Relaxed);
+                if !MAIN_TIMELINE.load(Relaxed) || main == 0 || tid == main {
+                    shard.claim(RING.load(Relaxed), MIN_TICKS.load(Relaxed));
+                }
+                shard.tid.store(tid, Release);
             }
             slot.set(Some(index));
             index
@@ -296,6 +306,13 @@ fn timed<T>(key: u32, subject: usize, detail: u32, f: impl FnOnce() -> T) -> T {
 
 fn retains(key: u32, ticks: u64, min_ticks: u64) -> bool {
     ticks >= min_ticks || key & (WAIT | PHASE | SIGNAL) != 0
+}
+
+// A busy worker pool can overwrite a full ring within seconds. In the
+// optional main timeline keep phase and wait spans, including short ones.
+// The cumulative profile above still accounts for every call on every thread.
+fn main_span(key: u32, tid: u32, main: u32) -> bool {
+    key & (WAIT | PHASE) != 0 && main != 0 && tid == main
 }
 
 fn ring_len(value: Option<&str>) -> usize {
@@ -872,6 +889,11 @@ pub(crate) fn install(hash: &str, base: usize, size: usize, trace_path: PathBuf)
     SIZE.store(size, Relaxed);
     let ring = ring_len(std::env::var("LARP_TUPDATE_RING").ok().as_deref());
     let min_ticks = calibrated_ticks(min_us(std::env::var("LARP_TUPDATE_MIN_US").ok().as_deref()));
+    let timeline = std::env::var_os("LARP_TUPDATE_RING_MAIN").as_deref() == Some(std::ffi::OsStr::new("1"));
+    MAIN_TIMELINE.store(timeline, Relaxed);
+    if timeline {
+        tracing::info!(ring, "T_update timeline: main thread phases and waits only");
+    }
     RING.store(ring, Relaxed);
     MIN_TICKS.store(min_ticks, Relaxed);
     let mut installed = 0;
@@ -1558,6 +1580,18 @@ mod tests {
             .find(|(found, _)| *found == key)
             .map(|(_, totals)| (totals.ticks, totals.calls))
             .unwrap()
+    }
+
+    #[test]
+    fn main_timeline_keeps_only_main_waits_and_phases() {
+        for key in [WAIT | 0x1234, PHASE | 0x5678] {
+            assert!(main_span(key, 123, 123));
+            assert!(!main_span(key, 456, 123));
+            assert!(!main_span(key, 0, 0));
+        }
+        for key in [SIGNAL | WAKE_WORKERS, SIGNAL | PUSH_JOB, DISPATCH, 0x1234] {
+            assert!(!main_span(key, 123, 123));
+        }
     }
 
     #[test]
