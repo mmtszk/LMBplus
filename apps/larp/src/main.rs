@@ -208,6 +208,16 @@ fn post_warmup_mimalloc_collect() {
         ),
         None => tracing::info!("mimalloc: post-warmup mi_collect(true); working-set samples not comparable"),
     }
+    if worker_collection_enabled(std::env::var("LARP_PSO_WORKER_COLLECT").ok().as_deref()) {
+        // A compiler can retain pages freed by other threads. Let each owner
+        // process its pending frees before parking, without forcing a purge.
+        let workers = larp_gpu::pipeline::schedule_worker_cleanup(|| unsafe { mi_collect(false) });
+        tracing::info!(workers, "mimalloc: scheduled idle pipeline worker collection (LARP_PSO_WORKER_COLLECT)");
+    }
+}
+
+fn worker_collection_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|s| s.trim() == "1")
 }
 
 #[cfg(test)]
@@ -245,6 +255,14 @@ mod mimalloc_option_tests {
         ] {
             assert_eq!(wants_low_ram_purge_delay(explicit, ram), lowered, "{explicit:?} {ram:?}");
         }
+    }
+
+    #[test]
+    fn pipeline_worker_collection_is_opt_in() {
+        for value in [None, Some(""), Some("0"), Some("off"), Some("force")] {
+            assert!(!super::worker_collection_enabled(value));
+        }
+        assert!(super::worker_collection_enabled(Some(" 1 ")));
     }
 
     #[test]

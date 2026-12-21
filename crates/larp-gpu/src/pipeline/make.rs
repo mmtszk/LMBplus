@@ -2085,6 +2085,7 @@ const MAKING: u8 = 3;
 const SHADER_SCAN: usize = 256;
 
 struct Queue {
+    worker_cleanup: Vec<Option<fn()>>,
     compute_queued: VecDeque<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
@@ -2102,6 +2103,7 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
+            worker_cleanup: Vec::new(),
             compute_queued: VecDeque::new(),
             queued: VecDeque::new(),
             requested: VecDeque::new(),
@@ -2277,6 +2279,18 @@ impl CompileQueue {
         self.extra_available.notify_all();
     }
 
+    fn schedule_cleanup(&self, workers: usize, hook: fn()) -> usize {
+        let callbacks = vec![Some(hook); workers];
+        let mut queue = self.lock();
+        if !queue.worker_cleanup.is_empty() {
+            return 0;
+        }
+        queue.worker_cleanup = callbacks;
+        drop(queue);
+        self.wake_all();
+        workers
+    }
+
     fn wake_for_queued_work(&self) {
         let queue = self.lock();
         if bulk_building()
@@ -2387,6 +2401,14 @@ impl CompileQueue {
                 let delay = pass.delay().max(hydrate::GAP);
                 retry = Some(retry.map_or(delay, |limit| limit.min(delay)));
             }
+            // No eligible work. Run at most once per compiler, never under the
+            // queue lock, then check for work submitted while the hook ran.
+            if let Some(cleanup) = queue.worker_cleanup.get_mut(worker).and_then(Option::take) {
+                drop(queue);
+                cleanup();
+                queue = self.lock();
+                continue;
+            }
             queue = if let Some(delay) = retry {
                 available.wait_timeout(queue, delay).unwrap_or_else(|e| e.into_inner()).0
             } else {
@@ -2411,6 +2433,13 @@ impl Drop for PhaseWait<'_> {
         let _queue = self.0.lock();
         self.0.phase_waiters.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// Ask the current set of compilers to perform allocator maintenance once
+/// after warmup. A worker only participates when it would otherwise park.
+/// Scheduling never waits for a compiler to become idle.
+pub fn schedule_worker_cleanup(hook: fn()) -> usize {
+    QUEUE.schedule_cleanup(WORKERS.load(Ordering::Relaxed) as usize, hook)
 }
 
 static QUEUE: CompileQueue = CompileQueue::new();
@@ -4784,6 +4813,71 @@ mod tests {
         assert_eq!(active_workers(12, 9, cap, 120, false, true), 9);
         assert_eq!(active_workers(12, 9, in_play_worker_cap(9, Some(" 0 ")), 120, false, false), 9);
         assert_eq!(active_workers(1, 9, cap, 120, false, false), 1);
+    }
+
+    #[test]
+    fn worker_cleanup_does_not_preempt_requested_work_or_rearm() {
+        let queue = CompileQueue::new();
+        let p = pending("compute", "urgent");
+        let unexpected = || panic!("cleanup must not preempt a requested pipeline");
+        assert_eq!(queue.schedule_cleanup(2, unexpected), 2);
+        queue.lock().push(&p, REQUESTED);
+        let (claimed, lane) = queue.next(0, 2, false, || (2, false), || 0, || {}, None);
+        assert!(Arc::ptr_eq(&p, &claimed));
+        assert_eq!(lane, Lane::Requested);
+        assert_eq!(queue.schedule_cleanup(2, unexpected), 0);
+        assert!(queue.lock().worker_cleanup.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn worker_cleanup_wakes_both_lanes_and_rechecks_work_after_unlocking() {
+        thread_local! {
+            static CALLBACK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+        }
+        fn cleanup() {
+            CALLBACK.with(|callback| callback.take().expect("only once")());
+        }
+
+        for worker in [0, 11] {
+            let queue = Arc::new(CompileQueue::new());
+            let (entered, waiting) = std::sync::mpsc::channel();
+            let (claimed, result) = std::sync::mpsc::channel();
+            let p = pending("compute", "arriving during cleanup");
+            let work = p.clone();
+            let q = queue.clone();
+            let handle = std::thread::spawn(move || {
+                let owner = q.clone();
+                CALLBACK.with(|slot| {
+                    slot.set(Some(Box::new(move || {
+                        let mut lock = owner.queue.try_lock().expect("callback runs outside the queue lock");
+                        lock.push(&work, REQUESTED);
+                    })));
+                });
+                let job = q.next(
+                    worker,
+                    2,
+                    false,
+                    || {
+                        entered.send(()).unwrap();
+                        (12, false)
+                    },
+                    || 0,
+                    || {},
+                    None,
+                );
+                claimed.send(job).unwrap();
+            });
+            let timeout = Duration::from_secs(5);
+            waiting.recv_timeout(timeout).unwrap();
+            assert_eq!(queue.schedule_cleanup(12, cleanup), 12);
+            let (job, lane) = result.recv_timeout(timeout).unwrap();
+            handle.join().unwrap();
+            assert!(Arc::ptr_eq(&p, &job));
+            assert_eq!(lane, Lane::Requested);
+            let lock = queue.lock();
+            assert!(lock.worker_cleanup[worker].is_none());
+            assert_eq!(lock.worker_cleanup.iter().filter(|c| c.is_some()).count(), 11);
+        }
     }
 
     #[test]
