@@ -9,10 +9,10 @@
 //! play-20261205-204425 died so a few seconds into a screen share, with the
 //! job workers short of CPU while batches kept being started.
 //!
-//! - `LARP_JOBPOOL_LOG` (on when unset or `1`; `0` turns it off): at boot,
-//!   the count the title's pool-size lookup gives the pool and whether its
-//!   config has an entry; every 5 s, the contexts in use and the peak seen
-//!   since the last line (sampled every 2 ms, so a lower bound).
+//! - `LARP_JOBPOOL_LOG=1` enables diagnostics (off by default). At boot,
+//!   the log reports the configured pool size and whether it has an entry.
+//!   Every 5 s it reports the contexts in use and the peak seen since the
+//!   last line (sampled every 2 ms, so a lower bound).
 //! - `LARP_JOBPOOL_SCALE=<n>` (2 to 64; unset: [`DEFAULT_SCALE`], 4; `1`,
 //!   `0`, `off` or empty: as the title has it): the pool is made with n
 //!   times the count the lookup gives, at most [`MAX_COUNT`]. Each context
