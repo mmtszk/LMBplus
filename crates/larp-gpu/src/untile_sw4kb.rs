@@ -1063,7 +1063,8 @@ fn gpu_upload_supported(device: &ID3D12Device) -> bool {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: writes `options` of exact `size_of_val`.
     let ok = unsafe {
-        device.CheckFeatureSupport(
+        crate::feature_support::check(
+            device,
             D3D12_FEATURE_D3D12_OPTIONS16,
             (&raw mut options).cast(),
             size_of_val(&options) as u32,

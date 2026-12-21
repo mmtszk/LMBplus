@@ -31,6 +31,21 @@ fn next(seed: &mut u32) -> u32 {
     *seed
 }
 
+fn is_gb202(vendor: u32, device: u32, name: &str) -> bool {
+    vendor == 0x10de
+        && ((name.contains("RTX PRO 6000") && name.contains("Blackwell"))
+            || (device == 0x2b85 && name.ends_with("GeForce RTX 5090")))
+}
+
+#[test]
+fn gb202_filter_includes_desktop_5090_and_keeps_pro_blackwell() {
+    assert!(is_gb202(0x10de, 0x2b85, "NVIDIA GeForce RTX 5090"));
+    assert!(is_gb202(0x10de, 0, "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"));
+    assert!(!is_gb202(0x10de, 0, "NVIDIA GeForce RTX 5090 Laptop GPU"));
+    assert!(!is_gb202(0x10de, 0, "NVIDIA RTX 6000 Ada Generation"));
+    assert!(!is_gb202(0x1002, 0x2b85, "NVIDIA GeForce RTX 5090"));
+}
+
 fn blackwell_device() -> ID3D12Device {
     // SAFETY: factory and adapter methods fill owned COM references.
     unsafe {
@@ -42,10 +57,7 @@ fn blackwell_device() -> ID3D12Device {
             let name = String::from_utf16_lossy(&desc.Description)
                 .trim_end_matches('\0')
                 .to_owned();
-            if desc.VendorId == 0x10de
-                && name.contains("RTX PRO 6000")
-                && name.contains("Blackwell")
-            {
+            if is_gb202(desc.VendorId, desc.DeviceId, &name) {
                 println!(
                     "GB202 adapter {name} ({:04x}:{:04x})",
                     desc.VendorId, desc.DeviceId
@@ -56,7 +68,7 @@ fn blackwell_device() -> ID3D12Device {
             }
         }
     }
-    panic!("the GB202 test requires NVIDIA RTX PRO 6000 Blackwell");
+    panic!("the GB202 test requires an RTX PRO 6000 Blackwell or desktop GeForce RTX 5090");
 }
 
 #[test]
@@ -292,10 +304,7 @@ fn blackwell_agility_device() -> (ID3D12Device, bool, &'static str) {
             let name = String::from_utf16_lossy(&desc.Description)
                 .trim_end_matches('\0')
                 .to_owned();
-            if desc.VendorId == 0x10de
-                && name.contains("RTX PRO 6000")
-                && name.contains("Blackwell")
-            {
+            if is_gb202(desc.VendorId, desc.DeviceId, &name) {
                 println!(
                     "GB202 adapter {name} ({:04x}:{:04x})",
                     desc.VendorId, desc.DeviceId
@@ -337,7 +346,7 @@ fn blackwell_agility_device() -> (ID3D12Device, bool, &'static str) {
             }
         }
     }
-    panic!("the GB202 test requires NVIDIA RTX PRO 6000 Blackwell");
+    panic!("the GB202 test requires an RTX PRO 6000 Blackwell or desktop GeForce RTX 5090");
 }
 
 #[test]

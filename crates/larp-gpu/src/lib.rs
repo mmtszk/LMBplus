@@ -26,6 +26,7 @@ pub mod nr;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod feature_support;
 mod askwhy;
 mod texheap;
 mod keptagain;
