@@ -227,6 +227,8 @@ extern "C" void larp_d3d12ma_set_credit(Heaps* heaps, Credit credit) { heaps->cr
 // texture with all its levels takes under 128 KiB; the device says whether one asked is allowed.
 static const UINT64 SMALL_MOST = 128 << 10;
 
+extern "C" BOOL larp_d3d12ma_small_candidate(const D3D12_RESOURCE_DESC* desc);
+
 // What `desc` takes placed on 4 KiB, where that is allowed and is less than `whole` (what it takes
 // at the default alignment): `desc` then names that alignment, as the placed texture's description
 // must. Not for a target (the host allows those only the default) nor a texture of several samples.
@@ -238,6 +240,7 @@ static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURC
         desc->Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN || desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ||
         (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
         return false;
+    if (!larp_d3d12ma_small_candidate(desc)) return false;
     desc->Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
     const D3D12_RESOURCE_ALLOCATION_INFO on = device->GetResourceAllocationInfo(0, 1, desc);
     if (on.SizeInBytes != UINT64_MAX && on.Alignment == D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT &&

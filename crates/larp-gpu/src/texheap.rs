@@ -54,6 +54,36 @@ use windows::core::{HRESULT, Interface};
 /// in `D3D12_BARRIER_LAYOUT_COMMON` (Enhanced Barriers zero-transition COMMON layout).
 pub(crate) const STATE_COMMON_LAYOUT: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(-1);
 
+// This symbol is the private C-ABI callback used by on_4k in d3d12ma/shim.cpp.
+// Only the caller's validated default-alignment description is passed here.
+// SAFETY: the name and signature have exactly one definition in the native link.
+#[unsafe(no_mangle)]
+extern "C" fn larp_d3d12ma_small_candidate(desc: &D3D12_RESOURCE_DESC) -> i32 {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D as D2, D3D12_RESOURCE_DIMENSION_TEXTURE3D as D3,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    // D3D12_RESOURCE_DESC, Alignment. The most detailed level must fit
+    // within 16 standard 4 KiB tiles. These are PC texture tile sizes, in
+    // texels. Leave every unmodeled case to GetResourceAllocationInfo.
+    let (x, y, z) = match (desc.Dimension, DXGI_FORMAT(crate::resource::family(desc.Format.0 as u32) as i32)) {
+        (D2, DXGI_FORMAT_BC1_TYPELESS | DXGI_FORMAT_BC4_TYPELESS) => (128, 64, 1),
+        (D2, DXGI_FORMAT_BC2_TYPELESS | DXGI_FORMAT_BC3_TYPELESS | DXGI_FORMAT_BC5_TYPELESS
+            | DXGI_FORMAT_BC6H_TYPELESS | DXGI_FORMAT_BC7_TYPELESS) => (64, 64, 1),
+        (D2, DXGI_FORMAT_R16_TYPELESS) => (64, 32, 1),
+        (D3, DXGI_FORMAT_R16_TYPELESS) => (16, 16, 8),
+        (D3, DXGI_FORMAT_R8G8B8A8_TYPELESS | DXGI_FORMAT_R10G10B10A2_TYPELESS) => (16, 8, 8),
+        _ => return 1,
+    };
+    // A single oversized 2D slice suffices to rule out the entire array.
+    // Avoid rejecting arrays based on assumptions about inter-slice packing.
+    let depth = if desc.Dimension == D3 { u64::from(desc.DepthOrArraySize) } else { 1 };
+    let tiles = desc.Width.div_ceil(x)
+        .saturating_mul(u64::from(desc.Height).div_ceil(y))
+        .saturating_mul(depth.div_ceil(z));
+    i32::from(tiles <= 16)
+}
 
 type PlaceCommonFn = unsafe extern "C" fn(
     *mut c_void,
@@ -334,6 +364,34 @@ mod tests {
 
     unsafe extern "C" {
         fn larp_d3d12ma_test_tlsf_best_fit() -> HRESULT;
+    }
+
+    #[test]
+    fn small_texture_probe_counts_rounded_tiles_in_the_most_detailed_mip() {
+        let eligible = |format, width, height, depth| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: if depth > 1 { D3D12_RESOURCE_DIMENSION_TEXTURE3D } else { D3D12_RESOURCE_DIMENSION_TEXTURE2D },
+                Format: format, Width: width, Height: height, DepthOrArraySize: depth,
+                MipLevels: 4, ..Default::default()
+            };
+            larp_d3d12ma_small_candidate(&desc) != 0
+        };
+        assert!(eligible(DXGI_FORMAT_BC1_UNORM, 512, 256, 1));
+        assert!(!eligible(DXGI_FORMAT_BC1_UNORM_SRGB, 512, 257, 1));
+        assert!(eligible(DXGI_FORMAT_BC4_UNORM, 4, 1024, 1));
+        assert!(!eligible(DXGI_FORMAT_BC1_UNORM, 4, 2048, 1));
+        assert!(eligible(DXGI_FORMAT_BC5_UNORM, 512, 128, 1));
+        assert!(!eligible(DXGI_FORMAT_BC5_UNORM, 512, 256, 1));
+        assert!(!eligible(DXGI_FORMAT_BC3_UNORM, 1816, 64, 1));
+        assert!(!eligible(DXGI_FORMAT_BC7_UNORM_SRGB, 960, 128, 1));
+        assert!(eligible(DXGI_FORMAT_R16_FLOAT, 256, 128, 1));
+        assert!(!eligible(DXGI_FORMAT_R16_FLOAT, 256, 256, 1));
+        assert!(eligible(DXGI_FORMAT_R16_FLOAT, 128, 32, 8));
+        assert!(!eligible(DXGI_FORMAT_R16_FLOAT, 256, 32, 8));
+        assert!(eligible(DXGI_FORMAT_R8G8B8A8_UNORM, 32, 32, 16));
+        assert!(!eligible(DXGI_FORMAT_R10G10B10A2_UNORM, 32, 32, 32));
+        assert!(!eligible(DXGI_FORMAT_R8G8B8A8_UNORM, u64::MAX, u32::MAX, u16::MAX));
+        assert!(eligible(DXGI_FORMAT_UNKNOWN, 4096, 4096, 1));
     }
 
     #[test]
