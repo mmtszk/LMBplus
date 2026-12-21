@@ -385,9 +385,7 @@ fn unaligned_blocks() -> bool {
         let Some(host) = crate::host::host() else { return false };
         let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS8::default();
         // SAFETY: a plain query into a struct of its size.
-        let asked = unsafe {
-            host.device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, (&raw mut o).cast(), size_of_val(&o) as u32)
-        };
+        let asked = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS8, &mut o) };
         let on = asked.is_ok() && o.UnalignedBlockTexturesSupported.as_bool();
         tracing::debug!(
             unaligned_blocks = on,

@@ -296,13 +296,7 @@ pub(crate) fn target_format(format: u32) -> u32 {
                 ..Default::default()
             };
             // SAFETY: a plain query into our own structure.
-            let asked = unsafe {
-                host.device.CheckFeatureSupport(
-                    D3D12_FEATURE_FORMAT_SUPPORT,
-                    (&raw mut support).cast(),
-                    size_of_val(&support) as u32,
-                )
-            };
+            let asked = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) };
             let both = D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0
                 | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0;
             let refused = asked.is_err() || support.Support1.0 & both != both;
@@ -3048,8 +3042,7 @@ fn shape_of(
         if texture.GetDevice(&mut device).is_ok()
             && let Some(device) = &device
         {
-            let asked =
-                device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, (&raw mut info).cast(), size_of_val(&info) as u32);
+            let asked = crate::feature_support::query(device, D3D12_FEATURE_FORMAT_INFO, &mut info);
             if asked.is_err() {
                 info.PlaneCount = 1;
             }
@@ -3364,13 +3357,7 @@ pub(crate) fn s3_rtv_clear_format(dimension: u32, format: u32) -> Option<u32> {
         PlaneCount: 0,
     };
     // SAFETY: plain device feature query on a live device.
-    let single_plane = unsafe {
-        host.device.CheckFeatureSupport(
-            D3D12_FEATURE_FORMAT_INFO,
-            (&raw mut info).cast(),
-            size_of_val(&info) as u32,
-        )
-    }
+    let single_plane = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_INFO, &mut info) }
     .is_ok()
         && info.PlaneCount == 1;
 
@@ -3380,13 +3367,7 @@ pub(crate) fn s3_rtv_clear_format(dimension: u32, format: u32) -> Option<u32> {
     };
     // SAFETY: plain device feature query on a live device.
     let rtv_ok = single_plane
-        && unsafe {
-            host.device.CheckFeatureSupport(
-                D3D12_FEATURE_FORMAT_SUPPORT,
-                (&raw mut support).cast(),
-                size_of_val(&support) as u32,
-            )
-        }
+        && unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
         .is_ok()
         && (support.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET).0 != 0
         && (support.Support1 & dim_bit).0 != 0;

@@ -503,13 +503,7 @@ pub(crate) fn typed_store(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
     };
     // SAFETY: the feature query writes one properly sized support structure.
     unsafe {
-        device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_FORMAT_SUPPORT,
-                std::ptr::from_mut(&mut support).cast(),
-                size_of_val(&support) as u32,
-            )
-            .is_ok()
+        crate::feature_support::query(device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support).is_ok()
             && support
                 .Support2
                 .contains(D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)

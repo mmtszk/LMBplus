@@ -240,9 +240,7 @@ fn tier(device: &ID3D12Device) -> i32 {
     }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
     // SAFETY: a plain query into a struct of its size.
-    let asked = unsafe {
-        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
-    };
+    let asked = unsafe { crate::feature_support::query(device, D3D12_FEATURE_D3D12_OPTIONS, &mut options) };
     let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
     // `LARP_RT_WHOLE`: the buffers are made whole whatever the device has, for a frame
     // capture: a replay builds the structures again in buffers it maps itself, and one of a

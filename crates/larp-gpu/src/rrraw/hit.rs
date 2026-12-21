@@ -434,13 +434,7 @@ fn timeline() -> Result<&'static Timeline, &'static str> {
     TIMELINE
         .get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
-            let supported = unsafe {
-                host.device.CheckFeatureSupport(
-                    D3D12_FEATURE_D3D12_OPTIONS3,
-                    std::ptr::from_mut(&mut options).cast(),
-                    std::mem::size_of_val(&options) as u32,
-                )
-            }
+            let supported = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS3, &mut options) }
             .is_ok()
                 && options
                     .WriteBufferImmediateSupportFlags

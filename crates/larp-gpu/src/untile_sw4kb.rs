@@ -1102,14 +1102,7 @@ fn new_compute_list(device: &ID3D12Device) -> Result<(ID3D12CommandAllocator, ID
 fn gpu_upload_supported(device: &ID3D12Device) -> bool {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: writes `options` of exact `size_of_val`.
-    let ok = unsafe {
-        crate::feature_support::check(
-            device,
-            D3D12_FEATURE_D3D12_OPTIONS16,
-            (&raw mut options).cast(),
-            size_of_val(&options) as u32,
-        )
-    };
+    let ok = unsafe { crate::feature_support::query(device, D3D12_FEATURE_D3D12_OPTIONS16, &mut options) };
     ok.is_ok() && options.GPUUploadHeapSupported.as_bool()
 }
 

@@ -694,10 +694,7 @@ mod tests {
         };
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
         // SAFETY: the device writes the structure passed by address.
-        let rt = unsafe {
-            host.device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,
-                (&raw mut options).cast(), size_of_val(&options) as u32)
-        };
+        let rt = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS5, &mut options) };
         if rt.is_err() || options.RaytracingTier == D3D12_RAYTRACING_TIER_NOT_SUPPORTED {
             assert!(!require, "no DXR device");
             eprintln!("skip: no DXR device available");

@@ -93,18 +93,10 @@ impl Caps {
     /// The device's `OPTIONS16.GPUUploadHeapSupported` and GPU address width; a feature it does not answer reads as absent.
     pub fn query(device: &ID3D12Device) -> Self {
         let mut options16 = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
-        let upload = unsafe {
-            device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS16,
-                (&raw mut options16).cast(),
-                size_of_val(&options16) as u32,
-            )
-        }
+        let upload = unsafe { crate::feature_support::query(device, D3D12_FEATURE_D3D12_OPTIONS16, &mut options16) }
         .is_ok_and(|()| options16.GPUUploadHeapSupported.as_bool());
         let mut va = D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT::default();
-        let bits = unsafe {
-            device.CheckFeatureSupport(D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, (&raw mut va).cast(), size_of_val(&va) as u32)
-        }
+        let bits = unsafe { crate::feature_support::query(device, D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, &mut va) }
         .map_or(0, |()| va.MaxGPUVirtualAddressBitsPerProcess);
         Self { gpu_upload_heap: upload, va_bits_per_process: bits }
     }

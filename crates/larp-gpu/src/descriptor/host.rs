@@ -917,14 +917,7 @@ pub(crate) fn probe_view_limit() {
         let missing_wide_variants = crate::shader_replace::missing_wide_variants();
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
         // SAFETY: Options19 is output-only and the size matches its storage.
-        let reported = unsafe {
-            crate::feature_support::check(
-                &host.device,
-                D3D12_FEATURE_D3D12_OPTIONS19,
-                (&raw mut options).cast(),
-                size_of_val(&options) as u32,
-            )
-        }
+        let reported = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS19, &mut options) }
         .ok()
         .map(|()| options.MaxViewDescriptorHeapSize);
         let views = select_view_limit(reported, missing_wide_variants == 0, fits);
@@ -4345,13 +4338,7 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
             ..Default::default()
         };
         // SAFETY: plain query into our own struct.
-        let asked = unsafe {
-            host.device.CheckFeatureSupport(
-                D3D12_FEATURE_FORMAT_SUPPORT,
-                (&raw mut support).cast(),
-                size_of_val(&support) as u32,
-            )
-        };
+        let asked = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) };
         if asked.is_ok() {
             support.Support1
         } else {
@@ -5268,13 +5255,7 @@ fn typed_store(format: u32) -> bool {
     };
     let ok = host().is_some_and(|h| {
         // SAFETY: a plain query into a struct of its size.
-        unsafe {
-            h.device.CheckFeatureSupport(
-                D3D12_FEATURE_FORMAT_SUPPORT,
-                (&raw mut support).cast(),
-                size_of_val(&support) as u32,
-            )
-        }
+        unsafe { crate::feature_support::query(&h.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
         .is_ok()
             && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
     });

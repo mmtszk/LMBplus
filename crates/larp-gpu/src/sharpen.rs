@@ -632,9 +632,7 @@ impl Pass {
 fn usable(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
     let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
     // SAFETY: a plain query into a struct of its size.
-    let asked = unsafe {
-        device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32)
-    };
+    let asked = unsafe { crate::feature_support::query(device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) };
     asked.is_ok()
         && support.Support1.0 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE.0 != 0
         && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0

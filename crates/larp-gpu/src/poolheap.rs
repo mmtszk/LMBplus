@@ -1294,13 +1294,7 @@ fn lay_out(
     }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
     // SAFETY: a plain query into a structure of the size given.
-    let one_heap = unsafe {
-        host.device.CheckFeatureSupport(
-            D3D12_FEATURE_D3D12_OPTIONS,
-            (&raw mut options).cast(),
-            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS>() as u32,
-        )
-    }
+    let one_heap = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS, &mut options) }
     .is_ok()
         && options.ResourceHeapTier.0 >= D3D12_RESOURCE_HEAP_TIER_2.0;
     let tier = options.TiledResourcesTier.0;
@@ -2567,13 +2561,7 @@ mod tiled_hardware_tests {
         larp_core::logging::init();
         let host = crate::host::host().expect("D3D12 device");
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
-        unsafe {
-            host.device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS,
-                (&raw mut options).cast(),
-                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS>() as u32,
-            )
-        }
+        unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS, &mut options) }
         .expect("D3D12 options");
         assert!(
             options.TiledResourcesTier.0 >= D3D12_TILED_RESOURCES_TIER_2.0,

@@ -2805,9 +2805,7 @@ fn create() -> windows::core::Result<Host> {
         // the widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute programs whose
         // cross-lane code stays in 32-lane halves translated for waves of 32
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
-        if device
-            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut o1).cast(), size_of_val(&o1) as u32)
-            .is_ok()
+        if crate::feature_support::query(&device, D3D12_FEATURE_D3D12_OPTIONS1, &mut o1).is_ok()
         {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
             larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
@@ -2817,21 +2815,13 @@ fn create() -> windows::core::Result<Host> {
         // replacements compiled at that model read in place of the layer's copies. A runtime or
         // driver without it refuses or answers lower. `LARP_SM_6_10=0` keeps the copies.
         let mut model = D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL(0x6A) };
-        let corners = device
-            .CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, (&raw mut model).cast(), size_of_val(&model) as u32)
-            .is_ok()
+        let corners = crate::feature_support::query(&device, D3D12_FEATURE_SHADER_MODEL, &mut model).is_ok()
             && model.HighestShaderModel.0 >= 0x6A
             && !std::env::var("LARP_SM_6_10").is_ok_and(|v| v.trim() == "0");
         crate::shader_replace::set_triangle_positions(corners);
         // Native 16-bit shader ops (SM 6.2 `half` ALU for exact f16 add/sub/mul).
         let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
-        let native16 = device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS4,
-                (&raw mut o4).cast(),
-                size_of_val(&o4) as u32,
-            )
-            .is_ok()
+        let native16 = crate::feature_support::query(&device, D3D12_FEATURE_D3D12_OPTIONS4, &mut o4).is_ok()
             && o4.Native16BitShaderOpsSupported.as_bool();
         larp_shader::emit::set_host_native_16bit(native16);
         tracing::info!(native16, "host device: native 16-bit shader ops");
@@ -2865,9 +2855,7 @@ fn create() -> windows::core::Result<Host> {
             .ok();
         let vendor_id = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.VendorId);
         let mut rt = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-        let queries = device
-            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut rt).cast(), size_of_val(&rt) as u32)
-            .is_ok()
+        let queries = crate::feature_support::query(&device, D3D12_FEATURE_D3D12_OPTIONS5, &mut rt).is_ok()
             && rt.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
         larp_shader::emit::sites::set_host_rt(
             queries,
@@ -3083,9 +3071,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<bool> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     // SAFETY: writes `options` of the given size.
     let ok = unsafe {
-        device
-            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, (&raw mut options).cast(), size_of_val(&options) as u32)
-            .is_ok()
+        crate::feature_support::query(device, D3D12_FEATURE_D3D12_OPTIONS12, &mut options).is_ok()
     };
     if !ok || !options.EnhancedBarriersSupported.as_bool() {
         return Err(windows::core::Error::new(
@@ -3113,9 +3099,7 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<bool> {
         })?;
     let mut bias = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: the feature query writes the supplied structure of its exact size.
-    let supported = unsafe {
-        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut bias).cast(), size_of_val(&bias) as u32)
-    };
+    let supported = unsafe { crate::feature_support::query(device, D3D12_FEATURE_D3D12_OPTIONS16, &mut bias) };
     Ok(supported.is_ok()
         && bias.DynamicDepthBiasSupported.as_bool()
         && list.cast::<ID3D12GraphicsCommandList9>().is_ok())
@@ -10994,21 +10978,8 @@ impl Host {
             };
             // SAFETY: each query writes its own structure of the given size.
             let ok = unsafe {
-                self.device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_D3D12_OPTIONS7,
-                        (&raw mut options).cast(),
-                        size_of_val(&options) as u32,
-                    )
-                    .is_ok()
-                    && self
-                        .device
-                        .CheckFeatureSupport(
-                            D3D12_FEATURE_SHADER_MODEL,
-                            (&raw mut model).cast(),
-                            size_of_val(&model) as u32,
-                        )
-                        .is_ok()
+                crate::feature_support::query(&self.device, D3D12_FEATURE_D3D12_OPTIONS7, &mut options).is_ok()
+                    && crate::feature_support::query(&self.device, D3D12_FEATURE_SHADER_MODEL, &mut model).is_ok()
             };
             let mesh = ok
                 && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
@@ -11029,13 +11000,7 @@ impl Host {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
             // SAFETY: writes `options` of the given size.
             let ok = unsafe {
-                self.device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_D3D12_OPTIONS12,
-                        (&raw mut options).cast(),
-                        size_of_val(&options) as u32,
-                    )
-                    .is_ok()
+                crate::feature_support::query(&self.device, D3D12_FEATURE_D3D12_OPTIONS12, &mut options).is_ok()
             };
             let relaxed = ok && options.RelaxedFormatCastingSupported.as_bool();
             let device = self.device.cast::<ID3D12Device10>().ok();
@@ -11059,13 +11024,7 @@ impl Host {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
             // SAFETY: writes `options` of the given size.
             let ok = unsafe {
-                self.device
-                    .CheckFeatureSupport(
-                        D3D12_FEATURE_D3D12_OPTIONS2,
-                        (&raw mut options).cast(),
-                        size_of_val(&options) as u32,
-                    )
-                    .is_ok()
+                crate::feature_support::query(&self.device, D3D12_FEATURE_D3D12_OPTIONS2, &mut options).is_ok()
             };
             let supported = ok && options.DepthBoundsTestSupported.as_bool();
             tracing::info!(supported, "host device: depth bounds test");
@@ -16753,13 +16712,7 @@ fn rtv_format_supported(
         ..Default::default()
     };
     // SAFETY: plain feature query on a live device.
-    let ok = unsafe {
-        device.CheckFeatureSupport(
-            D3D12_FEATURE_FORMAT_SUPPORT,
-            (&raw mut support).cast(),
-            size_of_val(&support) as u32,
-        )
-    }
+    let ok = unsafe { crate::feature_support::query(device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
     .is_ok()
         && (support.Support1.0 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0) != 0;
     known.push((format.0, ok));
@@ -16783,13 +16736,7 @@ fn dsv_format_supported(
         ..Default::default()
     };
     // SAFETY: plain feature query on a live device.
-    let ok = unsafe {
-        device.CheckFeatureSupport(
-            D3D12_FEATURE_FORMAT_SUPPORT,
-            (&raw mut support).cast(),
-            size_of_val(&support) as u32,
-        )
-    }
+    let ok = unsafe { crate::feature_support::query(device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
     .is_ok()
         && (support.Support1.0 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL.0) != 0;
     known.push((format.0, ok));
@@ -24853,26 +24800,14 @@ impl Host {
             }
             let mut arch1 = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
             // SAFETY: plain D3D12 feature query on a live device.
-            if unsafe {
-                self.device.CheckFeatureSupport(
-                    D3D12_FEATURE_ARCHITECTURE1,
-                    (&raw mut arch1).cast(),
-                    std::mem::size_of_val(&arch1) as u32,
-                )
-            }
+            if unsafe { crate::feature_support::query(&self.device, D3D12_FEATURE_ARCHITECTURE1, &mut arch1) }
             .is_ok()
             {
                 return arch1.UMA.as_bool();
             }
             let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE::default();
             // SAFETY: plain D3D12 feature query on a live device.
-            if unsafe {
-                self.device.CheckFeatureSupport(
-                    D3D12_FEATURE_ARCHITECTURE,
-                    (&raw mut arch).cast(),
-                    std::mem::size_of_val(&arch) as u32,
-                )
-            }
+            if unsafe { crate::feature_support::query(&self.device, D3D12_FEATURE_ARCHITECTURE, &mut arch) }
             .is_ok()
             {
                 return arch.UMA.as_bool();
@@ -25163,13 +25098,7 @@ impl Host {
         *self.card_mapped_kind.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
-            let asked = unsafe {
-                self.device.CheckFeatureSupport(
-                    D3D12_FEATURE_D3D12_OPTIONS16,
-                    (&raw mut options).cast(),
-                    size_of_val(&options) as u32,
-                )
-            };
+            let asked = unsafe { crate::feature_support::query(&self.device, D3D12_FEATURE_D3D12_OPTIONS16, &mut options) };
             if asked.is_ok() && options.GPUUploadHeapSupported.as_bool() {
                 tracing::info!(supported = true, way = "GPU_UPLOAD", "card memory the CPU maps");
                 crate::nvapi::note_status("D3D12 GPU_UPLOAD already active (CVV not needed)");
@@ -25477,13 +25406,7 @@ impl Host {
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
         // SAFETY: plain feature support query into a struct of its size.
-        let asked = unsafe {
-            self.device.CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS16,
-                (&raw mut options).cast(),
-                size_of_val(&options) as u32,
-            )
-        };
+        let asked = unsafe { crate::feature_support::query(&self.device, D3D12_FEATURE_D3D12_OPTIONS16, &mut options) };
         if asked.is_err() || !options.GPUUploadHeapSupported.as_bool() {
             return None;
         }

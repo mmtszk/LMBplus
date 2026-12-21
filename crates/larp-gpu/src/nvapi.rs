@@ -969,9 +969,7 @@ fn boot_self_test_rt_positions(device: &ID3D12Device) -> bool {
     let mut rt_opts = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
     // SAFETY: `rt_opts` matches `D3D12_FEATURE_D3D12_OPTIONS5`.
     let has_rt11 = unsafe {
-        device
-            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, (&raw mut rt_opts).cast(), size_of_val(&rt_opts) as u32)
-            .is_ok()
+        crate::feature_support::query(device, D3D12_FEATURE_D3D12_OPTIONS5, &mut rt_opts).is_ok()
     } && rt_opts.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_1.0;
     if !has_rt11 {
         return false;

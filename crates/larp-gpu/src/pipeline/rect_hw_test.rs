@@ -765,19 +765,9 @@ fn gb202_zero_gs_rect_pixel_exact_and_gbv_clean() {
     let mut o7 = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
     // SAFETY: valid device feature queries.
     unsafe {
-        device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS1,
-                std::ptr::from_mut(&mut o1).cast(),
-                std::mem::size_of_val(&o1) as u32,
-            )
+        crate::feature_support::query(&device, D3D12_FEATURE_D3D12_OPTIONS1, &mut o1)
             .unwrap();
-        device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS7,
-                std::ptr::from_mut(&mut o7).cast(),
-                std::mem::size_of_val(&o7) as u32,
-            )
+        crate::feature_support::query(&device, D3D12_FEATURE_D3D12_OPTIONS7, &mut o7)
             .unwrap();
     }
     println!(

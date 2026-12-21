@@ -594,13 +594,7 @@ fn card_mapped_supported(d3d12_gpu_upload: bool, verified_cvv_local_vram: bool) 
 fn d3d12_gpu_upload_only(host: &crate::host::Host) -> bool {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: the device writes a feature record of the supplied type and size.
-    let asked = unsafe {
-        host.device.CheckFeatureSupport(
-            D3D12_FEATURE_D3D12_OPTIONS16,
-            (&raw mut options).cast(),
-            size_of_val(&options) as u32,
-        )
-    };
+    let asked = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_D3D12_OPTIONS16, &mut options) };
     asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
 }
 
