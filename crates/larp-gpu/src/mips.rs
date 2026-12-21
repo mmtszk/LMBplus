@@ -2031,6 +2031,18 @@ fn relocated(
     r
 }
 
+type UploadPart = (u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64);
+
+/// Group only the CPU remainder. Every (level, slice) occurs at most once.
+/// Footprints already carry their upload offsets, including holes left by
+/// failed subresource lookups or work taken by the GPU.
+fn parts_by_slice(parts: &mut [UploadPart], slices: u32) -> impl Iterator<Item = &[UploadPart]> {
+    if slices > 1 {
+        parts.sort_unstable_by_key(|p| (p.1, p.0));
+    }
+    parts.chunk_by(|a, b| a.1 == b.1)
+}
+
 /// Detiles the levels of `new` whose bytes lie whole in a buffer holding the
 /// range's image from `offset` (`bytes`) into upload memory, as uploads into
 /// `hosted`, of `shape`. A buffer that holds the whole image is detiled by
@@ -2168,8 +2180,8 @@ fn detile(
         return d;
     };
     let mut copies = Vec::with_capacity(parts.len());
-    let slices: BTreeSet<u32> = parts.iter().map(|p| p.1).collect();
-    for slice in slices {
+    for these in parts_by_slice(&mut parts, slices) {
+        let slice = these[0].1;
         // (The title's slice in the layout as it is; the one slice of a
         // relocated one.)
         // Whole reads already use the full layout. Borrow it instead of
@@ -2181,15 +2193,12 @@ fn detile(
             relocated_layout = relocated(layout, slice, offset, len, &pieces, shift);
             (&relocated_layout, 0)
         };
-        let these: Vec<_> =
-            parts.iter().filter(|p| p.1 == slice).collect();
-        let detile_parts: Vec<crate::texture::Part> = these
-            .iter()
-            .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
-            .collect();
+        let detile_parts = these.iter().map(|&(mip, _, _, footprint, rows, _, _)| {
+            crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows }
+        });
         #[cfg(feature = "diagnostics")]
         let start = streamed.then(std::time::Instant::now);
-        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
+        if !crate::texture::detile_into(r, bytes, data, detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -2202,7 +2211,7 @@ fn detile(
                 .sum();
             crate::untile_sw4kb::cpu_detiled(these.len() as u64, texel_bytes, elapsed);
         }
-        for &&(level, slice, sub, f, rows, row_bytes, _) in &these {
+        for &(level, slice, sub, f, rows, row_bytes, _) in these {
             d.done.push((level, slice));
             if hashes {
                 // SAFETY: the upload memory holds the footprint, written by
@@ -4883,6 +4892,28 @@ unsafe fn tight(base: *const u8, parts: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRI
 #[cfg(test)]
 mod upload_image_tests {
     use super::*;
+
+    #[test]
+    fn sparse_cpu_slices_preserve_level_order_subresources_and_offsets() {
+        let part = |level, slice, sub, offset| {
+            let f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: offset, ..Default::default() };
+            (level, slice, sub, f, 8, 24, 2048)
+        };
+        let mut parts = [
+            part(2, 1, 6, 0), part(2, 5, 22, 2048),
+            part(3, 0, 3, 4096), part(3, 1, 7, 6144), part(3, 5, 23, 8192),
+        ];
+        let groups: Vec<Vec<_>> = parts_by_slice(&mut parts, 6)
+            .map(|group| group.iter().map(|p| (p.1, p.0, p.2, p.3.Offset)).collect())
+            .collect();
+        assert_eq!(groups, [
+            vec![(0, 3, 3, 4096)],
+            vec![(1, 2, 6, 0), (1, 3, 7, 6144)],
+            vec![(5, 2, 22, 2048), (5, 3, 23, 8192)],
+        ]);
+        assert_eq!(parts_by_slice(&mut [], 1).count(), 0);
+        assert_eq!(parts_by_slice(&mut parts[..1], 1).count(), 1);
+    }
 
     #[test]
     fn unsent_image_uses_upload_footprints_in_level_order() {

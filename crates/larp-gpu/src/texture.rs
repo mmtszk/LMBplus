@@ -442,6 +442,7 @@ pub(crate) fn title_written(texture: &ID3D12Resource) -> bool {
 /// One subresource to detile into upload memory: the title's level and
 /// array slice, and where its rows go (the footprint's offset is from
 /// `data`) with their count.
+#[derive(Clone, Copy)]
 pub(crate) struct Part {
     pub(crate) mip: u32,
     pub(crate) slice: u32,
@@ -453,7 +454,12 @@ pub(crate) struct Part {
 /// `tiled` (its memory from the start, at least as far as the levels named
 /// reach) into upload memory at `data`. False if one could not be detiled
 /// (said once).
-pub(crate) fn detile_into(layout: &larp_formats::texture::Layout, tiled: &[u8], data: *mut u8, parts: &[Part]) -> bool {
+pub(crate) fn detile_into(
+    layout: &larp_formats::texture::Layout,
+    tiled: &[u8],
+    data: *mut u8,
+    parts: impl Iterator<Item = Part>,
+) -> bool {
     let _zone = larp_tracy::zone!("texture: detile");
     for p in parts {
         let f = p.footprint.Footprint;
