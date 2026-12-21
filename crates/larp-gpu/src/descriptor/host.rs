@@ -4344,6 +4344,23 @@ fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
     }
 }
 
+/// Byte-offset RGB32 SRVs need channel (4-byte) alignment. Use the same
+/// element count, slack and end-of-resource check as the placed-grid view.
+fn rgb32_off_grid(
+    format: DXGI_FORMAT, mut view: D3D12_BUFFER_SRV, offset: u64, width: u64,
+) -> Option<D3D12_BUFFER_SRV> {
+    if !matches!(format, DXGI_FORMAT_R32G32B32_FLOAT | DXGI_FORMAT_R32G32B32_UINT | DXGI_FORMAT_R32G32B32_SINT)
+        || view.StructureByteStride != 0 || view.Flags != D3D12_BUFFER_SRV_FLAG_NONE
+        || !offset.is_multiple_of(4) || offset.is_multiple_of(12)
+    {
+        return None;
+    }
+    let remaining = width.checked_sub(offset)?;
+    let room = (remaining / 12).checked_sub(view.FirstElement)?;
+    view.NumElements = u64::from(with_slack(view.NumElements, 12)).min(room) as u32;
+    (view.NumElements != 0).then_some(view)
+}
+
 /// Diagnostics: a buffer view left null, and why (one of [`buffer_null`],
 /// named as `crate::nullviews` names it). Told at each doubling of the
 /// distinct views of a kind.
@@ -4875,6 +4892,22 @@ fn buffer_srv_on(
     if window.is_none() {
         let mut start = offset;
         if element == 0 || offset % element != 0 {
+            // A second placed buffer would overlap the entire graphics heap.
+            // Prefer a byte offset into the primary resource when available.
+            // On older runtimes or rejection, retain the exact grid fallback.
+            if typed && element == 12 && shadow.has_grids()
+                && let Some(view) = rgb32_off_grid(desc.Format, buffer, offset, shadow.host_shape().0)
+                && let Some(host) = host()
+                && host.supports_format(desc.Format, D3D12_FORMAT_SUPPORT1_BUFFER)
+            {
+                let mut exact = desc;
+                exact.Anonymous.Buffer = view;
+                if crate::byteviews::try_srv_at(&host.device, &shadow.buffer, &exact, element, offset, shadow.host_shape().0, at) {
+                    #[cfg(feature = "diagnostics")]
+                    made_how(false, title_format, (structured.FirstElement, structured.NumElements, 0, false), None, offset);
+                    return Some((None, 0));
+                }
+            }
             let grid = (element > 0).then(|| shadow.on_element(address, element)).flatten();
             let Some((grid, at, bytes)) = grid else {
                 if let Some(host) = host()
@@ -6626,6 +6659,32 @@ fn descriptor_stripes_mode() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb32_byte_offsets_preserve_first_element_slack_and_end_clipping() {
+        let view = D3D12_BUFFER_SRV { FirstElement: 2, NumElements: 7, ..Default::default() };
+        let format = DXGI_FORMAT_R32G32B32_FLOAT;
+        for offset in [4, 8, 16, 65_536] {
+            let width = offset + 12 * 9 + 11;
+            let short = rgb32_off_grid(format, view, offset, width).unwrap();
+            assert_eq!((short.FirstElement, short.NumElements), (2, 7));
+            let full = rgb32_off_grid(format, view, offset, width + VIEW_SLACK).unwrap();
+            assert_eq!(full.NumElements, with_slack(7, 12));
+            assert!(rgb32_off_grid(format, view, offset, offset + 2 * 12 + 11).is_none());
+        }
+        for offset in [0, 2, 12, u64::MAX - 3] {
+            assert!(rgb32_off_grid(format, view, offset, 4096).is_none());
+        }
+        for bad in [
+            D3D12_BUFFER_SRV { NumElements: 0, ..view },
+            D3D12_BUFFER_SRV { FirstElement: u64::MAX, ..view },
+            D3D12_BUFFER_SRV { Flags: D3D12_BUFFER_SRV_FLAG_RAW, ..view },
+            D3D12_BUFFER_SRV { StructureByteStride: 12, ..view },
+        ] {
+            assert!(rgb32_off_grid(format, bad, 4, 4096).is_none());
+        }
+        assert!(rgb32_off_grid(DXGI_FORMAT_R32G32_FLOAT, view, 4, 4096).is_none());
+    }
 
     #[test]
     fn view_heap_probe_respects_known_limits_and_still_checks_allocation() {
