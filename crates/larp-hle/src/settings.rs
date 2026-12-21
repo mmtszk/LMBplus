@@ -3085,6 +3085,11 @@ mod tests {
         use crate::modules::gameinput::mouse::{AutoCenterMode, ControlsMode};
         let rows = super::start_rows();
         let row = |k: &str| rows.iter().find(|r| r.key == k).unwrap_or_else(|| panic!("{k}"));
+        let camera = row("fg_camera");
+        assert_eq!(camera.variable, Some("LARP_FG_CAMERA"));
+        assert_eq!(camera.default, Some("projection"));
+        assert_eq!(camera.values, ["projection", "synced", "real"]);
+        assert!(camera.menu_file && camera.kept && !camera.live);
         assert_eq!(row("panel_scale").default, Some("100"));
         assert_eq!(row("controls").default, Some("auto"));
         assert_eq!([row("stream_budget").default, row("mixed_input").default, row("panel_shown").default], [None; 3]);
