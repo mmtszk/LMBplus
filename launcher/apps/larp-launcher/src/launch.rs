@@ -643,7 +643,7 @@ fn prepare(
     let root = base.as_path();
     inside(root, Path::new("logs"))?;
     #[cfg(windows)]
-    let _mutex = win::mutex()?;
+    let _mutex = win::mutex(root)?;
     let mut r = discover::verify_for_launch_with_options(root, force_v3)?;
     let _lock =
         lock(root, ".launcher-start.lock").context("Another launch or save is in progress")?;
@@ -1393,17 +1393,42 @@ mod win {
     };
     use windows::{
         Win32::{Foundation::*, System::Threading::*},
-        core::{HSTRING, PWSTR, w},
+        core::{HSTRING, PWSTR},
     };
-    pub fn mutex() -> Result<OwnedHandle> {
+    pub fn mutex(_root: &Path) -> Result<OwnedHandle> {
+        #[cfg(not(test))]
+        let name = windows::core::w!("Local\\larp-start");
+        // Each test installation is independent. Contenders for the same
+        // resolved root must still use the same OS mutex.
+        #[cfg(test)]
+        let test_name = {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            _root.hash(&mut hash);
+            HSTRING::from(format!("Local\\larp-start-test-{:016x}", hash.finish()))
+        };
+        #[cfg(test)]
+        let name = windows::core::PCWSTR(test_name.as_ptr());
         unsafe {
-            let m = CreateMutexW(None, false, w!("Local\\larp-start"))?;
+            let m = CreateMutexW(None, false, name)?;
             let last = GetLastError();
             let guard = OwnedHandle::from_raw_handle(m.0);
             ensure!(last != ERROR_ALREADY_EXISTS, "another launch in progress");
             Ok(guard)
         }
     }
+    #[test]
+    fn concurrent_starts_contend_only_within_the_same_fixture() -> Result<()> {
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let guard = mutex(a.path())?;
+        assert!(mutex(a.path()).unwrap_err().to_string().contains("another launch"));
+        let _other = mutex(b.path())?;
+        drop(guard);
+        let _retry = mutex(a.path())?;
+        Ok(())
+    }
+
     struct List(LPPROC_THREAD_ATTRIBUTE_LIST);
     impl Drop for List {
         fn drop(&mut self) {

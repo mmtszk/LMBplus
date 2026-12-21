@@ -981,6 +981,9 @@ fn home_quick_pill_toggles_the_beer_rr_combo_for_rtx_owners() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let mut a = app(root)?;
+    a.hw.vendor = None;
+    a.hw.gpu = None;
+    a.hw.gpu_arch = None;
     frame(&mut a)?;
     assert!(!a.hits.iter().any(|hit| hit.node == BEER_RR));
 

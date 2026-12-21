@@ -472,7 +472,10 @@ fn apply_with_state(
 pub fn smoke_install(plan: Install<'_>) -> Result<u32> {
     ensure!(plan.steam.file_name().is_some_and(|n| n == "fake-steam") && plan.account == 42);
     let state = plan.steam.join("test-state");
-    apply_with_state(plan, ensure_closed, &state)
+    // Only the disposable fake-steam account above is in scope. As in
+    // fixture(), no real client owns these files. Real installs still use
+    // ensure_closed on every write.
+    apply_with_state(plan, || Ok(()), &state)
 }
 pub fn fixture(root: &Path) -> Result<u32> {
     ensure!(root.file_name().is_some_and(|s| s == "fake-steam"));

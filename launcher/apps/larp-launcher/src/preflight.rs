@@ -350,6 +350,17 @@ pub fn run_health_checks(
     nv_heap_mib: Option<u32>,
     game_dir: Option<&Path>,
 ) -> Result<HealthReport> {
+    health_checks_with_pagefile(root, cfg, hw, nv_heap_mib, game_dir, pagefile::planned_on_system_drive)
+}
+
+fn health_checks_with_pagefile(
+    root: &Path,
+    cfg: &LmbConfig,
+    hw: &discover::Hardware,
+    nv_heap_mib: Option<u32>,
+    game_dir: Option<&Path>,
+    planned: impl FnOnce() -> Option<pagefile::Pagefile>,
+) -> Result<HealthReport> {
     let mut checks = game_dir.map(game_file_checks).unwrap_or_default();
     let vendor = hw.vendor_name();
     let fg_on = matches!(
@@ -410,11 +421,7 @@ pub fn run_health_checks(
 
     // 3. Windows pagefile / commit limit check (< 24 GB)
     if let Some(commit_mib) = hw.pagefile_mib {
-        checks.push(pagefile_check(
-            commit_mib,
-            hw.ram_mib,
-            pagefile::planned_on_system_drive(),
-        ));
+        checks.push(pagefile_check(commit_mib, hw.ram_mib, planned()));
     }
 
     // 4. HAGS check when FG is enabled
@@ -1016,13 +1023,13 @@ mod tests {
             gpu: Some("NVIDIA GeForce RTX 4080".into()),
             dedicated_mib: Some(16384),
             driver_version: Some("572.42".into()),
-            ram_mib: 32768,
+            ram_mib: 16384,
             pagefile_mib: Some(16384),
             hags_enabled: Some(false),
             developer_mode: Some(false),
             ..Default::default()
         };
-        let report = run_health_checks(root, &cfg, &hw, Some(512), None)?;
+        let report = health_checks_with_pagefile(root, &cfg, &hw, Some(512), None, || None)?;
         assert!(
             report
                 .checks
@@ -1060,7 +1067,7 @@ mod tests {
         // Without FG, Developer Mode off surfaces a non-blocking Tip explaining D3D caching overhead
         let mut cfg_no_fg = LmbConfig::default();
         cfg_no_fg.graphics.frame_generation = "off".into();
-        let tip_report = run_health_checks(root, &cfg_no_fg, &hw, Some(2048), None)?;
+        let tip_report = health_checks_with_pagefile(root, &cfg_no_fg, &hw, Some(2048), None, || None)?;
         assert!(
             tip_report
                 .checks
@@ -1071,7 +1078,7 @@ mod tests {
         );
         let mut hw_dev_on = hw.clone();
         hw_dev_on.developer_mode = Some(true);
-        let clean_report = run_health_checks(root, &cfg_no_fg, &hw_dev_on, Some(2048), None)?;
+        let clean_report = health_checks_with_pagefile(root, &cfg_no_fg, &hw_dev_on, Some(2048), None, || None)?;
         assert!(
             !clean_report
                 .checks
