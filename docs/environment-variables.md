@@ -128,7 +128,7 @@ The bundled launchers clear unknown inherited `LARP_*` variables and keep allowl
 | `LARP_BYTE_VIEWS` | `0` | unset (on where supported) | `0` makes every buffer view by element instead of `ID3D12Device15::TryCreateShaderResourceView` byte-offset views. For bisecting `0x887A0005`. |
 | `LARP_SHADER_REPLACE` | `<folder>`, `0` | `bin\shader-replace` | Folder of replacement shaders; `0` runs every shader as translated (no folder needed). For bisecting `0x887A0005`. |
 | `LARP_NVIDIA_SHADOW_REPLACE` | `auto`, `1`/`o3`, `od`, `0` | `auto` | Controls `191ecaed66eea3b1` (`CS_ShadowRenderTiledCascades`) on Windows NVIDIA. `auto` uses `-O3` on Ada/Ampere/Turing (`#1201`) and selects the `nvidia-od` `-Od` sidecar on Blackwell `616.00..620.99` to avoid `ptxas` OOM (`#249`/`#1215`); `1`/`o3` forces `-O3`, `od` forces `-Od`, `0` skips the replacement. |
-| `LARP_OWNERLESS_VIEWS` | `<n>`, `0` | `1048576` | How many view-table entries with no resource to free them are kept. A placed view that no longer fits a shape record becomes one, and nothing else frees it: about 15,000 a second once the shapes are full, 16.7 GB after 70 minutes, and the frame time doubles. `0` keeps them all, as before. The oldest past the cap are dropped. A slot still naming a dropped entry reads as no view until the title writes that slot again. |
+| `LARP_OWNERLESS_VIEWS` | `<n>`, `0` | `2097152` | How many view-table entries with no resource to free them are kept. A placed view that no longer fits a shape record becomes one, and nothing else frees it: about 15,000 a second once the shapes are full, 16.7 GB after 70 minutes, and the frame time doubles. `0` keeps them all, as before. The oldest past the cap are dropped. A slot still naming a dropped entry reads as no view until the title writes that slot again. |
 | `LARP_KEPT_MIPS_MB` | `<MiB>` | one twenty-fourth of the card's target, bounded between 128 and 512 MiB | Overrides the ceiling for unused mip textures. `0` disables the cache. The card's budget can still cause earlier eviction. A smaller cache may reread textures when an area is revisited. |
 | `LARP_FAST_HEAP_TABLES` | `0`/`off` to disable (takes effect on restart) | on | Fast-path `(list.id(), heaps)` cache check in `draw::State::heap_buffers` and `view_shifts`. |
 | `LARP_OPT_COPY_BATCH` | `0`/`off` to disable (takes effect on restart) | on | Unifies disjoint `pieces_send` + `small_send` + `heapfeed` copies into one `copy_send`, sorts/coalesces contiguous copies, and orders overlapping runs on one `ID3D12GraphicsCommandList7` with a `COPY_DEST` global enhanced barrier. |
@@ -145,6 +145,16 @@ The bundled launchers clear unknown inherited `LARP_*` variables and keep allowl
 | `LARP_TEXTURE_AT_CACHE` | `1`, `on`, `true`, `yes` to enable | `0` (off) | Opt-in bounded per-thread cache mapping resource addresses and descriptions to placed textures. Uses up to about 1 MiB per recording thread. |
 | `LARP_COPY_MEMO` | `1`, `on`, `true`, `yes` to enable | `0` (off) | Opt-in per-list 64-slot weak memo for repeated shadow lookups inside a draw. Invalidates at list close/reset, a stage sequence change or the next frame. |
 
+### Route and renderer diagnostics
+
+| Variable | Values | Default | Effect |
+|---|---|---|---|
+| `LARP_BENCH_ROUTE` | Route file path | Unset | Drives the camera along the points and zones in a local benchmark route. |
+| `LARP_BENCH_LOCK_CONDITIONS` | `0`, `1` | `0` | Keeps each zone's requested weather active through the flight. The route releases the override on cleanup. |
+| `LARP_BENCH_SHOT_FRAMES` | Comma-separated zone and flight tick pairs | Unset | Requests F11 screenshots at selected ticks. For example, `1:125,3:450` selects zones one and three. Capture adds stalls. Keep it off for performance comparisons. |
+| `LARP_TUPDATE_RING_MAIN` | `0`, `1`, `signals` | `0` | With `LARP_TUPDATE_JOB_TRACE=1`, adds main-thread waits to the bounded trace. The `signals` mode also records completion signals. Signal timestamps alone cannot measure scheduler ready time. |
+| `LARP_RR_RAW_SPECMV` | `0`, `1` | `0` | Diagnostics builds can probe camera reprojection for successive raw reflection frames with valid history. RR still receives hit distance. The probe cannot recover independent object motion. |
+
 ### v0.6.0 Runtime Defaults
 
 | Variable | Values | Default | Description |
@@ -155,8 +165,10 @@ The bundled launchers clear unknown inherited `LARP_*` variables and keep allowl
 | `LARP_PACKFILE_CACHE` | `0`, `1` | `1` | Uses `shaders.data`, `shaders.index`, `blobs.data` and `blobs.index` for translated shaders and compiled pipelines under the cache root. |
 | `LARP_KEEP_LASTING_PIPELINES` | `0`, `bakes`, `1` | `0` at 32 GiB or less, `1` above 32 GiB | Controls retention of blocking graphics pipelines. The optional `bakes` mode keeps one-time decoration bakes and skips idle hydration. Previously drawn pipelines still follow `LARP_KEEP_DRAWN_PIPELINES`. First-use waits, compute pipelines and commit safeguards are unchanged. |
 | `LARP_INFLATE_CACHE_MB` | `0..2048` (MiB) | `0` below 15,360 MiB, `192` through 32 GiB, `512` above 32 GiB, `768` at 48 GiB or more | Decoded DirectStorage zlib cache. At 16 GiB, Auto uses the engine's 192 MiB tier and Low RAM uses 0. |
+| `LARP_INFLATE_TWO_HIT` | `0`, `1` | `0` | For file-backed zlib requests of at least 64 KiB, decode the first miss directly into the destination. A repeat can enter the decoded cache. `LARP_INFLATE_STATS=1` reports hits, reused bytes and bypasses. |
+| `LARP_XMEM_STATS` | `guest`, `shadow`, `legacy` | `guest` | Reports guest allocations in the supported 80-byte statistics record. `shadow` compares the guest ledger while returning the host-based values. `legacy` uses the old report. Unknown requests retain the old handling. |
 | `LARP_XMEM_LAZY_COMMIT` | `0`, `1` | `1` | Reserves section-backed memory and commits mapped views on demand. |
-| `LARP_DEEP_BARRIERS` | `0`, `1` | `1` | Narrows D3D12 Enhanced Barrier synchronization and access scopes. |
+| `LARP_DEEP_BARRIERS` | `0`, `1` | `0` | Narrows D3D12 Enhanced Barrier synchronization and access scopes. |
 | `LARP_RT_OWN_COMPACTION` | `0`, `1` | Auto by adapter | Enables compaction of owned ray-tracing acceleration structures. Auto enables it on NVIDIA and leaves it off on AMD. |
 | `LARP_CARD_CLOCK` | `0`, `1` | `0` | Enables GPU queue busy-time sampling for performance reports and the overlay. |
 | `LARP_CORES` | `fast`, `free`, `title`, `spread`, `tiers` | `fast` | CPU placement policy. `tiers` opts into three-tier placement on hybrid CPUs. |
