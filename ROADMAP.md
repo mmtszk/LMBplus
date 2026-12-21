@@ -4,6 +4,23 @@
 
 The local Zen 5 build reaches gameplay. The next milestone is a reproducible release candidate with a measured memory advantage, consistent tail latency and a documented compatibility boundary. Priority reflects the risk to that milestone.
 
+## TODO
+
+### Completed in P0
+
+- [x] Fix the original engine and launcher regressions and record the [validation results and exclusions](#validation-record).
+- [x] Add optional direct-command tracing and three graphics pipeline keys to the startup list. Verify that native Windows caches remain isolated by adapter, driver and PIX state.
+- [x] Run the [short pipeline comparison](#first-use-pipeline-observations) and repeat the final three scenes. The local comparison included two extra keys learned during the control run.
+
+### Next tasks in priority order
+
+- [ ] **P0 - Investigate the 160.48 ms frame.** Revisit the third pass through the green area with fixed window focus. Correlate presentation, CPU scheduling, audio endpoint events and GPU work. Record 1% low and the worst frame for the full route. The cause remains open.
+- [ ] **P0 - Verify the shipped configuration.** Compare the previous startup list with only the three new built-in keys, using independent copies of the same cache. Match actual pipeline requests, alternate run order and record startup time, private RAM, omissions and frame times. Keep the two locally learned keys out of this comparison.
+- [ ] **P0 - Complete release validation.** Check live F10 and frame generation transitions, compare aligned RT captures and investigate D3D12 warning IDs 820, 989 and 1356. Track sustained sessions separately in [deferred checks](#deferred-checks).
+- [ ] **P1 - Trace the remaining mesh omission.** Revisit the canal on the second lap with `LARP_TRACE_DIRECT_DROPS=1`. Check the character material in adjacent frames and confirm repeated use before expanding the startup list.
+- [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
+- [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
+
 ## P0 release blockers
 
 ### P0 regression status
@@ -36,7 +53,7 @@ The launcher totals include a nested child test. Counting only top-level summari
 
 ### Deferred checks
 
-The current scope covers regression tests, Direct3D 12 validation and a short gameplay check. The following sustained-load and performance work is deferred. Do not treat the initial measurements as final performance results.
+The short PSO comparison is complete. The full baseline comparison and sustained-load checks below remain open.
 
 1. Build `68ca327` and the candidate with the same compiler, profile, CPU flags, driver and runtime files. Keep the original application cache and saves untouched. Use independent copies of one cache snapshot for warm runs and an empty directory for cold runs.
 2. Compare four combinations of original and updated code with original and selected settings. Record which settings the older binary actually understands. Isolate the `bakes` policy from existing switches. Alternate order for at least three matched pairs and report the spread, rejected runs and first-driver-run costs.
@@ -64,6 +81,10 @@ On the RTX 5090, two runs of the same Zen 5 executable used separate copies of t
 All observed omissions were mesh dispatches waiting for a pipeline. The same position-only pipeline was requested in both runs and missed three commands in A and zero in B. Different objects appeared on the route. The history file cannot establish whether the two locally seeded pipelines were requested again. These measurements do not isolate the effect of the three shipped keys or establish an FPS improvement.
 
 A 160.48 ms frame in scene 14 of B had no pending pipeline or additional pipeline wait. Window focus changed later. Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. The next check should trace the long frame alongside device and audio events, hold window focus fixed and repeat with the same driver cache state. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
+
+The targeted rerun covered night, the green area and the return to the city with the window in the foreground. All 2,695 measured frames were recorded, with zero direct omissions. The longest frame in the green area took 28.19 ms. The rerun did not reproduce the stall and omitted the first two laps.
+
+For the PSO update, 78 game-library tests and 2,459 GPU-library tests passed with the local shader corpus and info logging. The GPU suite skipped 124 cases. The separate Debug Layer subset passed 89 tests with one ignored, and all 11 selected hardware cases passed. These suites overlap.
 
 ### Remaining work
 

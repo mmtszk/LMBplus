@@ -4,11 +4,11 @@
 
 The priorities are lower resident memory, consistent frame times in busy scenes, correct rendering and a reliable way back to a known configuration. LMBplus keeps the upstream executable names, configuration format and 0.8.1 compatibility identifier so the existing desktop launcher and F10 menu can work together.
 
-[Changes since the fork](CHANGELOG.md) · [Roadmap and open issues](ROADMAP.md) · [Runtime switches](docs/environment-variables.md) · [Original credits](CREDITS.md) · [GPL-3.0-or-later](LICENSE)
+[Changes since the fork](CHANGELOG.md) · [TODO and roadmap](ROADMAP.md#todo) · [Runtime switches](docs/environment-variables.md) · [Original credits](CREDITS.md) · [GPL-3.0-or-later](LICENSE)
 
 > **Development build · 21 December 2026**
 >
-> The P0 build reached gameplay with Direct3D 12 validation enabled. All 18 original engine failures and all five original launcher failures passed. The [validation record](ROADMAP.md#validation-record) lists six additional environment-dependent results and their reruns. Long-session stability and a final repeated performance comparison remain open. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
+> The P0 build reached gameplay with Direct3D 12 validation enabled. All 18 original engine failures and all five original launcher failures passed. The [validation record](ROADMAP.md#validation-record) lists six additional environment-dependent results and their reruns. The [short PSO comparison](ROADMAP.md#first-use-pipeline-observations) recorded fewer omitted commands, while 1% low fell from 41.00 to 37.36 FPS. The cause of the longest frame and long-session stability remain open. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
 
 ## What changed
 
