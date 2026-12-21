@@ -1,38 +1,130 @@
-# larp-more-better v0.8.1
+# LMBplus
 
-General-purpose Windows x64 compatibility and translation runtime for Xbox Series (GDK) titles.
+**LMBplus is an independent Windows x64 distribution of [LarpMoreBetter](https://github.com/larp-more-better/larp-more-better), maintained by [mmtszk](https://github.com/mmtszk).** It runs Xbox Series software through a compatibility runtime with a Direct3D 12 translation layer. Its first target is a Zen 5 desktop with a high-end NVIDIA GPU and a 3440 × 1440 display.
 
-[Download for Windows x64](https://github.com/larp-more-better/larp-more-better/releases/download/v0.8.1/LarpMoreBetter-0.8.1.zip) | [Release notes](https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.8.1) | [GitHub mirror](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1) | [GPL-3.0 corresponding source](https://git.gtahub.st/larp-more-better/larp-more-better/archive/v0.8.1.zip) | [Credits and build lineage](CREDITS.md)
+The priorities are lower resident memory, consistent frame times in busy scenes, correct rendering and a reliable way back to a known configuration. LMBplus keeps the upstream executable names, configuration format and 0.8.1 compatibility identifier so the existing desktop launcher and F10 menu can work together.
 
-> **No proprietary title files or copyrighted game assets are included.** You must supply your own legally owned Xbox Series (GDK) title directory.
+[Changes since the fork](CHANGELOG.md) · [Roadmap and open issues](ROADMAP.md) · [Runtime switches](docs/environment-variables.md) · [Original credits](CREDITS.md) · [GPL-3.0-or-later](LICENSE)
 
-## First install
+> **Development build · 21 December 2026**
+>
+> The local Windows package passed a short gameplay check. The complete automated test suite still has failures. Long-session stability and a final repeated performance comparison remain open. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
 
-Extract `LarpMoreBetter-0.8.1.zip` into a fresh folder and open `larp-launcher.exe`. Select your title directory (containing `MicrosoftGame.config` or the title executable), choose a hardware preset and click **Play**. Press **F10** in-game to open settings. The launcher and the F10 menu share `lmb.toml`.
+## What changed
 
-The single ZIP includes the launcher at the top level, both engine builds in `bin/` and a quick-start guide in `README.txt`. The launcher selects `bin/larp-znver5.exe` on AMD Zen 5 and `bin/larp.exe` on other supported x86-64-v3 CPUs.
+| Area | LMBplus changes | Practical effect |
+|---|---|---|
+| System memory | Added a `bakes` graphics pipeline retention policy. The local profile combines it with existing drawn-pipeline history, bytecode eviction and a smaller decompression cache. | Keeps one-time draws available while reducing the number of compiled pipelines retained after warmup. |
+| Texture streaming | Groups upload parts by slice in place, iterates CPU copies without a temporary vector per slice and avoids unsuitable small-alignment requests for known tile shapes. | Removes temporary allocations from the upload path. GPU detiling remains configurable. |
+| View translation | Shares format checks, stores compact placed-view shapes and uses byte-offset RGB32 views where the device supports them. | Reduces metadata overhead and avoids overlapping heap placements on supported adapters. |
+| Rendering | Honors ordered resource transitions for raw reflection guides, preserves water depth and separates submissions when a later list reuses a texture after a sync-none barrier. | Addresses concrete Direct3D 12 validation errors in water, glass and ray-traced scenes. |
+| Compatibility | Accounts for guest memory separately, validates clustered physical page requests and corrects selected 2D and volume texture layouts. | Host-only allocations no longer inflate the default guest usage report in the allocation probe. |
+| Runtime and launcher | Shares missing-method logging, samples repetitive reflection success messages, removes unused direct dependencies and preserves the exact signed launcher data at checkout. | Smaller engine image, less repeated logging and working launcher verification with Windows Git settings. |
 
-On NVIDIA GPUs, accept the one-time Windows administrator prompt to set the game's driver shader cache to 2048 MiB. If you decline, you can retry from the launcher.
+## Hardware and software
 
-## Upgrading
+These are the conditions under which this revision was checked. They do not establish minimum specifications.
 
-- **From v0.8.0:** Extract `LarpMoreBetter-0.8.1-dropin-from-0.8.0.zip` into your existing v0.8.0 folder (the one that holds `larp-launcher.exe`) and overwrite when asked. v0.8.1 keeps the v0.8.0 shader cache, so there is no full shader rebuild; only a short one-time driver pipeline refresh for depth-biased shadows.
-- **From v0.7.x or v0.6.x:** Extract v0.8.1 into a fresh folder. Open `larp-launcher.exe` and choose **Tools > Import Saves & Settings**, or copy your old `data/` folder into the new install. Shaders rebuild once on first launch. You can remove the old shader cache from **Tools** after checking your saves and settings.
+| Component | Checked configuration | Other configurations |
+|---|---|---|
+| OS | Windows 11 Pro x64, build 26300 | Other Windows versions and Wine remain unverified for this revision. |
+| CPU | Ryzen 7 9800X3D, 8 cores and 16 logical processors | Use the standard build outside Zen 5. The optional Zen 5 binary requires a compatible processor. |
+| GPU | GeForce RTX 5090, 32 GB, driver 621.47 | The measured DLSS and Ray Reconstruction configuration requires compatible NVIDIA hardware. No cross-vendor performance claim is made. |
+| Memory and storage | 64 GB RAM, SSD, warm local cache | Leave room for the shader and pipeline caches. Lower-memory systems need separate validation. |
+| Display | 3440 × 1440, HDR, high refresh | Disable HDR on SDR displays. Keep the output mode identical for comparisons. |
+| Runtime | Series X profile, Direct3D 12 Agility 1.620.2, SDL 3.4.20 | Keep the D3D12 runtime beside each engine executable in its `D3D12` subdirectory. |
 
-## What's new in v0.8.1
+## Install and run
 
-- **Beer RR (Raw Reflections) fixed and on in the PS5 Pro and High End PC presets (with DLSS Ray Reconstruction).** No more solid-black chrome and mirrors, water and glass reflection guides are back, and GPU memory sharing stays off on 16 GB cards while raw reflections run.
-- **Sharp signs, props and textures.** Streamed textures recover their full detail (port of Vodka `#4020`), 12 GB+ cards drop fewer mips under memory pressure, and the PS5 Pro preset uses High texture streaming with Ultra character and prop textures.
-- **Headlight shadow ripples fixed.** Ported Beer's `D16_S8` depth-bias scaling (`LARP_D16_BIAS=0` turns it off).
-- **Frame Generation.** MVFG is back as a backend, RTX 40-series cards unlock `3x` to `6x`, RTX 20/30-series cards get a one-click verified **Download MFG-Unlocker 1.7.3** (plus local `.dll`/`.zip` picker) in `larp-launcher.exe`, and the new **FG Camera Mode** keeps **Projection (Default)** as default.
-- **Xbox controller rumble fixed.** DualSense PS5 haptics now turn on only when a Sony controller is connected.
-- **Settings and HUD.** Presets keep your manual video memory budget, the Low Spec 8 GB preset renders the UI at full resolution, sharpening defaults to **CAS**, the v0.6.3 frosted-glass HUD is back as **FPS Monitor Style > Classic (v0.6.3)**, and all 27 advanced F10 settings are back (press **M** / **Y**).
-- **Launcher v0.8.1.** Large Pages setup runs from `larp-launcher.exe` itself (no separate script), safer shader cache carry-over, DLC reconciliation, stricter NVIDIA shader cache detection, a one-click pagefile fix and full PS5 Pro preset parity.
+### Prepared local package
 
-## Integrity and credits
+1. Keep the package separate from the original installation. Confirm that the title directory in `lmb.toml` belongs to your installation.
+2. Run `Start.cmd` for the tested Zen 5 configuration. The first launch can spend time rebuilding driver pipelines even with a populated disk cache.
+3. Open `larp-launcher.exe` to edit settings or press **F10** in game. The desktop launcher and the normal startup script share `lmb.toml`. The **Play** path through the GUI has separate preflight checks.
+4. To roll back, close the runtime and run `Baza.cmd`. It uses the original engine, its own configuration, data and cache. Saves diverge after the initial copy. Back up the active data directory before transferring progress.
 
-`larp-frontier` is the base repository for `larp-more-better` and was built by [CuddlyBlanket](https://git.gtahub.st/cuddlyblanket/larp-frontier) under GPL-3.0-or-later. Additional v0.8.0 and v0.8.1 credits include **skodar** (NVIDIA Streamline Frame Generation), **Beer** (varied weather & raw reflection RR), **Vodka** (shader optimizations, fixes, KBM preset), **dualsense-ps5-compatibility / DualSense PS5 Parity / SAxense**, **RenoDX (`clshortfuse`)**, and community contributors (`alfredhermesthethird`, `EmanuelErnesto`, `plt-ops`, `Feroz`, `@Phantom`, `moistman7`, `clank`, `reium`, `dabiin`, `pawl`, `zecadinha`).
+The package is a private local installation. The startup scripts, local configuration, DLLs, caches, captures and saves are excluded from this source distribution. An upstream updater can replace customized files. Install upstream releases separately.
 
-The archive includes `bin/BUILD.txt` and `bin/SHA256SUMS.txt` for build identity and file verification. See [LICENSE](LICENSE), [CREDITS.md](CREDITS.md) and [THIRD-PARTY.txt](packaging/frontier-launcher/THIRD-PARTY.txt).
+### Build from source
 
-Full engine source is at the repository root (`Cargo.toml`, `crates/`, `apps/`) and the Desktop Launcher source is in [launcher/](launcher/).
+Use the MSVC x64 toolchain, Visual Studio 2022 C++ Build Tools, a Windows SDK with DXC and the Rust version in [rust-toolchain.toml](rust-toolchain.toml). The tested Rust version was 1.98.1. Set `DXC` if the compiler cannot be discovered. Run these commands from the repository root in PowerShell.
+
+```powershell
+cargo build --locked --release -p larp
+Push-Location launcher
+cargo build --locked --release -p larp-launcher
+Pop-Location
+```
+
+For the additional Zen 5 executable, use a fresh PowerShell session. The Cargo profile and the CPU target are both necessary.
+
+```powershell
+$env:RUSTFLAGS = "-C target-cpu=znver5"
+cargo build --locked --profile release-znver5 -p larp
+```
+
+Use a **copy** of a compatible 0.8.1 runtime directory for the supporting files. Keep its matching `bin/version.json`, `bin/D3D12/`, SDL3, presets and notices. Place independently obtained, compatible DLSS libraries in `bin/dlss/` when using the NVIDIA path. Keep the recorded runtime version consistent with the engine and select a CPU target supported by the machine.
+
+| Build output | Destination in the separate runtime directory |
+|---|---|
+| `target/release/larp.exe` | `bin/larp.exe` |
+| `target/release-znver5/larp.exe` | `bin/larp-znver5.exe`, optional on supported CPUs |
+| `launcher/target/release/larp-launcher.exe` | `larp-launcher.exe` |
+
+Remove a stale specialized executable from the **copy** if you built only the standard engine. From that directory, run `.\larp-launcher.exe --self-test` and `.\larp-launcher.exe --inventory`. Confirm that inventory reports a verified build and the expected CPU variant. Open the launcher, select the directory containing the title executable or `MicrosoftGame.config` and choose **Play**. See the [launcher guide](launcher/README.md) for controls and recovery.
+
+## Configuration used for the local build
+
+The reference profile starts from High End PC with the Series X console setting. Output is 3440 × 1440, DLSS Balanced renders at 2000 × 832, raw reflections and Ray Reconstruction are enabled, Reflex Boost is retained, VSync is off and the configured frame limit is 120. Frame Generation is off. The render size is the observed value on this system.
+
+| Setting in `[overrides]` | Local value | Purpose |
+|---|---|---|
+| `LARP_SHED_DXIL` | `"1"` | Release reloadable translated bytecode after warmup. |
+| `LARP_KEEP_DRAWN_PIPELINES` | `"1"` | Keep pipelines identified by previous draws. |
+| `LARP_KEEP_LASTING_PIPELINES` | `"bakes"` | Retain one-time baking work without keeping all blocking graphics pipelines. |
+| `LARP_INFLATE_CACHE_MB` | `"384"` | Limit the decompression cache to 384 MiB on the test system. |
+
+These choices belong to the local profile. Removing a key restores the runtime's normal policy for that setting. The optional table pool, compiler-worker collection, two-hit cache admission and deferred list translation remain off in the prepared profile.
+
+## Validation and measured results
+
+### Confirmed checks
+
+| Check | Observation | Scope |
+|---|---|---|
+| Startup and rollback | Both `Start.cmd` and `Baza.cmd` reached the playing state, produced frames with HDR and RR active and exited with code 0. | Short local gameplay checks with independent data directories. |
+| Launcher | Self-test passed. Inventory identified `0.8.1 (znver5)`. | Signed compatibility data verified. The checks did not exercise every GUI action. |
+| Direct3D 12 | Two five-section validation runs after the barrier fixes recorded zero errors across 7,729 and 7,793 world presentations. Warnings remained. | Intermediate B14 build with direct and deferred translation respectively, Debug Layer and DRED enabled. |
+| Texture data | Direct and background detiling each matched the CPU reference for 648 subresources across 12 formats, including 400 packed mip tails. | RTX 5090 hardware tests. |
+| Memory accounting | A host-only 64 MiB allocation changed guest usage by 0 bytes. Allocating 16 guest pages raised it by 1,048,576 bytes. | Synthetic accounting probe. |
+| Layouts | All 96 constrained 2D Layout 2 cases and all 18 volume cases agreed with the local reference. | Tested cases only. Other formats, multisampling and mapping combinations need broader coverage. |
+
+### Preliminary performance measurements
+
+The table shows two earlier comparisons used to choose the memory profile. **These are individual runs on intermediate builds.** The final package received a startup check only. No sustained FPS increase has been established.
+
+| Run | Base FPS | 1% low FPS | p99 frame time | Private working set | Private commit |
+|---|---:|---:|---:|---:|---:|
+| Reference, fixed conditions · s01 | 54.31 | 40.22 | 23.54 ms | 11,883 MiB | 29,985 MiB |
+| Memory profile · b5a | 54.48 | 40.67 | 23.56 ms | 10,512 MiB | 28,609 MiB |
+| Reference with CPU tracing · p0trace | 54.49 | 40.81 | 23.50 ms | 11,961 MiB | 29,935 MiB |
+| Memory profile with CPU tracing · b5trace | 54.50 | 41.61 | 23.23 ms | 10,490 MiB | 28,526 MiB |
+
+Private working set fell by **1,371 MiB** in the first comparison and **1,471 MiB** in the traced comparison. The modest FPS differences overlap the variation between reference runs. Code and configuration changed together, so these rows cannot attribute the savings to one patch.
+
+Each run started from a separate copy of the same warm cache. The scripted camera crossed water, a dense street, a rainy night scene and vegetation, then revisited the street. Frame timings cover the moving sections. Memory averages include transitions. FPS uses counted presentation intervals divided by elapsed time. The 1% low is 1,000 divided by the mean duration in milliseconds of the slowest 1% of intervals, rounded up to a whole number of intervals. Frame Generation was disabled throughout.
+
+### Known issues
+
+- A first driver pipeline build can stall or skip draws even with a warm application cache. Heavy city and ray-tracing tasks still dominate some long frames.
+- Direct list translation can miss water and glass guides in time for reconstruction. Deferred translation improved guide availability in instrumented runs. Its performance and latency trade-offs still need measurement.
+- Higher DLSS input resolutions improved some fine details in captures. Sparse non-finite motion samples and temporal instability still require investigation. No final image-quality uplift has been established.
+- The full engine and launcher suites have open failures. See [P0 validation work](ROADMAP.md#p0-release-blockers) before distributing a release. AMD, Wine, Frame Generation and long-session stability remain unverified here.
+
+## Origin, authors and license
+
+LMBplus starts from [LarpMoreBetter 0.8.1](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.8.1), with the original history retained through [the fork baseline](https://github.com/mmtszk/LMBplus/commit/68ca327ccb66d313eae543ba9244524360506d09). LarpMoreBetter derives from [CuddlyBlanket's larp-frontier](https://git.gtahub.st/cuddlyblanket/larp-frontier). LMBplus is independently maintained and has no official upstream release status.
+
+Credit for the earlier work belongs to the LarpMoreBetter team, CuddlyBlanket, skodar, Beer, Vodka, dualsense-ps5-compatibility, DualSense PS5 Parity, SAxense, RenoDX (`clshortfuse`), alfredhermesthethird, EmanuelErnesto, plt-ops, Feroz, @Phantom, moistman7, clank, reium, dabiin, pawl, zecadinha and the wider contributor community. [CREDITS.md](CREDITS.md) preserves the detailed lineage and release history.
+
+The project carries the [GNU General Public License, version 3 or later](LICENSE). See [third-party notices](packaging/frontier-launcher/THIRD-PARTY.txt) for separately licensed components. Original notices and authorship remain in place. The license for the runtime does not grant rights to proprietary title files or separately supplied libraries.

@@ -1,0 +1,44 @@
+# Changelog
+
+This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
+
+## 2026-12-21 · First LMBplus development build
+
+**Comparison point** · [LarpMoreBetter 0.8.1 fork baseline `68ca327`](https://github.com/mmtszk/LMBplus/commit/68ca327ccb66d313eae543ba9244524360506d09). The compatibility identifier remains 0.8.1. This entry describes the source delta and a private Windows package. It does not announce a public binary release.
+
+### Memory and streaming
+
+- Added `LARP_KEEP_LASTING_PIPELINES=bakes` to keep one-time graphics work alongside previously drawn pipelines. The policy respects low-commit hysteresis. Existing default retention rules remain in place when the option is absent.
+- Grouped texture upload parts in place and passed slices through an iterator to CPU detiling. This removes a set and temporary per-slice vectors while retaining original upload offsets and sparse slices.
+- Shared constant format-family classification and device format-support checks. Removed redundant padding from stored placed-view shapes. The measured slot size fell from 120 to 96 bytes.
+- Added optional reuse of invalidated CPU view-table storage. Raw descriptor heaps and live resource ownership stay with the command list.
+- Added opt-in, one-time cleanup for idle pipeline compiler threads after warmup. The callback runs outside the queue lock and checks for newly queued work before parking.
+- Added optional two-hit admission for eligible large file-backed zlib blocks. A first miss can decode directly to the destination without filling the cache.
+
+### Rendering and compatibility
+
+- Routed supported device feature queries through the versioned Direct3D 12 interface with a fallback for older interfaces. Checked shader-visible heap limits and skipped unsuitable small-alignment probes for known texture shapes.
+- Used byte offsets for supported RGB32 buffer views and kept the existing fallback. Created ordinary ray-tracing UAV buffers in the common initial state.
+- Split command submissions when texture reuse requires a boundary after sync-none. Corrected transitions for reconstruction layers, material reads, water parameter buffers and private depth and reflection guides. Retained the correct ray-data owner through reconstruction.
+- Replaced host process usage in the default guest working-set report with guest allocation accounting. Preserved `legacy` and `shadow` modes for comparison. Checked physical page cluster size and alignment before charging the guest.
+- Corrected volume mip offsets and mip-tail metadata. Honored constrained 64 KiB layouts for supported single-sample color textures.
+- Kept display-related messages available when a benchmark isolates physical input.
+
+### Runtime, diagnostics and launcher
+
+- Shared the missing-method reporting path across vtable slots. Sampled repeated successful raw-reflection messages outside diagnostics. Retained failure and state-change reporting.
+- Limited view-lookup timing to reporting mode while keeping bounded lookup protection active. Counted pipeline drops and slow write-watch requests over the complete reporting window.
+- Added opt-in measurements for memory queries, view storage, texture residency, decompression reuse, bytecode reloads, task timing, dependency waits, completion signals and reflection motion. The camera-motion probe supplies diagnostics only.
+- Added repeatable weather and time controls and selected-tick image captures for scripted routes. Consolidated pipeline enforcement for benchmark and normal startup.
+- Removed unused direct dependencies on `larp-tracy` from the loader, `unicode-ident` from the GPU build and `flate2` from the launcher. The import test exercises deflate through the existing ZIP implementation.
+- Pinned LF endings for the signed launcher index and its referenced JSON files. This preserves the committed bytes on Windows without changing the signature, public key or verification logic.
+
+### Local package choices
+
+The tested profile combines existing `LARP_SHED_DXIL=1`, `LARP_KEEP_DRAWN_PIPELINES=1` and `LARP_INFLATE_CACHE_MB=384` with the new `bakes` policy. It keeps DLSS Balanced, raw Ray Reconstruction, Reflex Boost and HDR. Frame Generation, optional table pooling, compiler-worker collection, two-hit cache admission and deferred list translation remain disabled.
+
+The private package contains separate startup and rollback paths. The [README](README.md#validation-and-measured-results) distinguishes measured intermediate results from the final gameplay check. The [roadmap](ROADMAP.md) tracks remaining test failures, platform coverage and sustained performance verification.
+
+### Compatibility boundaries
+
+The change set leaves translated shader sources, shader cache keys and native Windows pipeline blob scoping unchanged. It introduces no game content, SDK, local profiles or executable artifacts into the Git changes. Original licensing and third-party notices continue to apply.
