@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use larp_formats::texture::{Dimension, Error, Layout, Swizzle, Texture, TextureDesc};
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
+#[cfg(feature = "diagnostics")]
+use super::query_counts::{Query, count};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
@@ -76,7 +78,10 @@ pub extern "system" fn XGSuggestSwizzleMode(
 ) -> HRESULT {
     // SAFETY: the title passes a description and room for the layout
     // (either may be null).
-    match unsafe { (desc.as_ref(), out.as_mut()) } {
+    let desc = unsafe { desc.as_ref() };
+    #[cfg(feature = "diagnostics")]
+    count(Query::Suggest(_flags, desc.map(|d| (d.dimension, d.layout, d.flags))));
+    match (desc, unsafe { out.as_mut() }) {
         (Some(desc), Some(out)) => {
             *out = SWIZZLED | suggested(desc).0;
             S_OK
@@ -106,7 +111,10 @@ pub extern "system" fn XGCreateTextureComputer(
     out: *mut This,
 ) -> HRESULT {
     // SAFETY: the title passes a description and room for a pointer.
-    let (Some(&desc), false) = (unsafe { desc.as_ref() }, out.is_null()) else {
+    let desc = unsafe { desc.as_ref() };
+    #[cfg(feature = "diagnostics")]
+    count(Query::Create(desc.map(|d| (d.dimension, d.layout, d.flags))));
+    let (Some(&desc), false) = (desc, out.is_null()) else {
         return E_INVALIDARG;
     };
     let Some(texture) = texture(&desc) else {
@@ -618,6 +626,8 @@ static VTABLE: Vtable = Vtable([
 ]);
 
 pub(crate) fn module() -> HleModule {
+    #[cfg(feature = "diagnostics")]
+    super::lifecycle::log_at_exit(super::query_counts::report);
     HleModule {
         name: "xg",
         dlls: &["xg_xs.dll"],

@@ -11,6 +11,8 @@ use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, T
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
 pub(crate) mod host;
+#[cfg(feature = "diagnostics")]
+mod placed_counts;
 #[cfg(test)]
 mod kept_view_tests;
 #[cfg(test)]
@@ -2657,6 +2659,10 @@ pub(crate) fn read_record_stats() -> [u64; 3] {
 /// Logs `read_record` spin/yield/sleep stats in the 5s meter (delta > 0) or
 /// unconditionally at shutdown (`always == true`).
 pub(crate) fn log_read_record_stats(always: bool) {
+    #[cfg(feature = "diagnostics")]
+    if always {
+        placed_counts::report();
+    }
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static PREV_WAITS: AtomicU64 = AtomicU64::new(0);
     static PREV: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -3657,6 +3663,8 @@ pub(crate) extern "system" fn create_placed_srv(
     let _zone = larp_tracy::zone_fine!("views: the title creates a view");
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
         let resource = crate::resource::placed_desc_key(&resource);
+        #[cfg(feature = "diagnostics")]
+        placed_counts::srv(&desc);
         let desc = normalize_placed_desc(false, &desc);
         // A mip handle where the address was: the view of the handle's
         // texture (`crate::mips`; the title's view writers call it directly).
@@ -3757,6 +3765,8 @@ pub(crate) extern "system" fn create_placed_uav(
     let _zone = larp_tracy::zone_fine!("views: the title creates a view");
     if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
         let resource = crate::resource::placed_desc_key(&resource);
+        #[cfg(feature = "diagnostics")]
+        placed_counts::uav(&desc);
         let desc = normalize_placed_desc(true, &desc);
         if resource[0] == 1 && crate::perf_flags::placed_buffer_fast() {
             placed_buffer_record(handle, true, &resource, &desc);

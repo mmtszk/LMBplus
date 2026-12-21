@@ -22,6 +22,8 @@ pub mod lifecycle;
 pub mod media;
 pub mod net;
 pub mod placement;
+#[cfg(feature = "diagnostics")]
+mod query_counts;
 pub mod speech;
 pub mod storage;
 pub mod theme;

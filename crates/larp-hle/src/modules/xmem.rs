@@ -173,6 +173,8 @@ pub extern "system" fn XMemVirtualAlloc(
     flags: u64,
     protect: u32,
 ) -> *mut c_void {
+    #[cfg(feature = "diagnostics")]
+    super::query_counts::count(super::query_counts::Query::Virtual(kind, flags));
     let (asked_kind, asked_protect) = (kind, protect);
     let (lowest, highest) = address_range(flags);
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
@@ -890,6 +892,8 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     count: *mut usize,
     pages: *mut usize,
 ) -> BOOL {
+    #[cfg(feature = "diagnostics")]
+    super::query_counts::count(super::query_counts::Query::Physical(flags));
     if count.is_null() || pages.is_null() {
         return 0;
     }
@@ -1733,6 +1737,8 @@ pub struct WorkingSet {
 // not split by bandwidth class (GPU-optimal use reads 0); track
 // allocations per class if a title budgets from that field.
 pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut WorkingSet) -> BOOL {
+    #[cfg(feature = "diagnostics")]
+    super::query_counts::count(super::query_counts::Query::WorkingSet(_which));
     if out.is_null() {
         return 0;
     }
@@ -1776,6 +1782,8 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
 /// Hands title memory (standard, in 2 MiB pages) to the system. The other
 /// transfers involve tools memory, which a retail console has none of.
 pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
+    #[cfg(feature = "diagnostics")]
+    super::query_counts::count(super::query_counts::Query::Transfer(kind));
     const TITLE_TO_SYSTEM: u32 = 0;
     tracing::debug!(kind, size, "XMemTransferMemory: called");
     if size == 0 {
@@ -1795,6 +1803,8 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 }
 
 pub(crate) fn module() -> HleModule {
+    #[cfg(feature = "diagnostics")]
+    super::lifecycle::log_at_exit(super::query_counts::report);
     larp_gpu::regions::mapped_pages_from(mapped_pages);
     HleModule {
         name: "xmem",
