@@ -2187,9 +2187,20 @@ fn detile(
             .iter()
             .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
             .collect();
+        #[cfg(feature = "diagnostics")]
+        let start = streamed.then(std::time::Instant::now);
         if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
+        }
+        #[cfg(feature = "diagnostics")]
+        if let Some(start) = start {
+            let elapsed = start.elapsed();
+            let texel_bytes = these
+                .iter()
+                .map(|p| crate::untile_sw4kb::tight_bytes(p.4, p.5, p.3.Footprint.Depth))
+                .sum();
+            crate::untile_sw4kb::cpu_detiled(these.len() as u64, texel_bytes, elapsed);
         }
         for &&(level, slice, sub, f, rows, row_bytes, _) in &these {
             d.done.push((level, slice));

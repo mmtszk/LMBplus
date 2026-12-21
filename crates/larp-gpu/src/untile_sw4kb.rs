@@ -26,6 +26,12 @@ const MAX_IN_FLIGHT: usize = 32;
 static GPU_MIPS: AtomicU64 = AtomicU64::new(0);
 static GPU_BYTES: AtomicU64 = AtomicU64::new(0);
 static CPU_MIPS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "diagnostics")]
+static CPU_TEXELS_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "diagnostics")]
+static CPU_DETILE_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "diagnostics")]
+static CPU_STREAMED: AtomicU64 = AtomicU64::new(0);
 static BG_BATCHES: AtomicU64 = AtomicU64::new(0);
 static RING_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static DIRECT_GATE_SKIPS: AtomicU64 = AtomicU64::new(0);
@@ -129,6 +135,40 @@ pub(crate) fn background_active() -> bool {
 
 pub(crate) fn cpu_mips(count: u64) {
     CPU_MIPS.fetch_add(count, Relaxed);
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn tight_bytes(rows: u32, row_bytes: u64, depth: u32) -> u64 {
+    u64::from(rows) * row_bytes * u64::from(depth)
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+fn streamed_texel_bytes_exclude_upload_alignment() {
+    // Two slices, three compressed rows of 48 bytes each (256 B upload pitch).
+    assert_eq!(tight_bytes(3, 48, 2), 288);
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn cpu_detiled(count: u64, bytes: u64, elapsed: std::time::Duration) {
+    CPU_STREAMED.fetch_add(count, Relaxed);
+    CPU_TEXELS_BYTES.fetch_add(bytes, Relaxed);
+    CPU_DETILE_NS.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn log_final_counts() {
+    log_counts();
+    tracing::info!(
+        mode = ?mode(),
+        cpu_streamed_mips = CPU_STREAMED.load(Relaxed),
+        cpu_streamed_bytes = CPU_TEXELS_BYTES.load(Relaxed),
+        cpu_detile_us = CPU_DETILE_NS.load(Relaxed) / 1000,
+        submitted = SUBMITTED_TICKET.load(Relaxed),
+        completed = COMPLETED_TICKET.load(Relaxed),
+        retired = RETIRED_TICKET.load(Relaxed),
+        "streamed mip totals"
+    );
 }
 
 #[inline(never)]

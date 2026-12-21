@@ -275,6 +275,8 @@ pub mod hud_layout;
 pub fn finish_meter_reports() {
     host::finish_meter_reports_then(|| {
         descriptor::log_read_record_stats(true);
+        #[cfg(feature = "diagnostics")]
+        untile_sw4kb::log_final_counts();
         rt::log_shutdown_stats();
     });
 }
