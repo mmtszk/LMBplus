@@ -4244,9 +4244,10 @@ struct GuidePlan {
 /// The title has already transitioned its G-buffer for shader reads in
 /// the lighting pass. That pass can still be recording on a different
 /// worker. Its submitted snapshot (e.g. COMMON or RENDER_TARGET) is not
-/// the predecessor of this dispatch. Do not bracket that earlier state.
+/// the predecessor of this dispatch. The same applies to the material
+/// SRV when replacing the guest's reflection resolve in place.
 /// Keep explicit discards and transitions ordered in the current list.
-fn guide_entry_layout(current: Option<u32>, ordered: Option<u32>, private_guide: bool) -> Option<u32> {
+pub(crate) fn guide_entry_layout(current: Option<u32>, ordered: Option<u32>, private_guide: bool) -> Option<u32> {
     if private_guide {
         ordered.or_else(|| current.filter(|&v| v == crate::barriers::LAYOUT_UNDEFINED))
     } else {

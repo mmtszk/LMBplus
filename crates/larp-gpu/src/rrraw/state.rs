@@ -2799,6 +2799,7 @@ mod tests {
                 Ok(Opaque {
                     samples, rays: rays.clone(), title_rays: None,
                     material: bind(material.clone(), read_layout, false),
+                    direct_material: false,
                     exposure: bind(exposure.clone(), read_layout, false),
                     outputs: [output(pooled_output)?, output(false)?],
                     scales: ConstantSlice::Cpu([0; 8]),

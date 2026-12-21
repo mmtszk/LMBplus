@@ -222,7 +222,19 @@ fn texture(view: View) -> Option<Bound> {
 }
 
 fn input(lookup: Lookup<'_>, slot: Slot, missing: &'static str) -> Result<Bound, &'static str> {
-    bound(lookup, slot).ok_or(missing)?.into_input(crate::resource::host_copy)
+    input_binding(lookup, slot, missing).map(|(bound, _)| bound)
+}
+
+/// Only a direct guest SRV inherits the read contract of the dispatch
+/// being replaced. An alias can resolve to a different host resource.
+fn input_binding(lookup: Lookup<'_>, slot: Slot, missing: &'static str) -> Result<(Bound, bool), &'static str> {
+    let view = lookup(slot.0, slot.1).ok_or(missing)?;
+    let srv = matches!(&view, View::Shader(..));
+    let binding = texture(view).ok_or(missing)?;
+    let title = binding.title;
+    let bound = binding.into_input(crate::resource::host_copy)?;
+    let direct = srv && bound.title == title;
+    Ok((bound, direct))
 }
 
 fn output(list: &HostList, lookup: Lookup<'_>, slot: Slot, transition: bool) -> Result<(Bound, u32), &'static str> {
@@ -725,6 +737,7 @@ struct Opaque {
     rays: ID3D12Resource,
     title_rays: Option<Arc<HostTexture>>,
     material: Bound,
+    direct_material: bool,
     exposure: Bound,
     outputs: [Bound; 2],
     scales: ConstantSlice<8>,
@@ -734,7 +747,7 @@ struct Opaque {
 
 fn opaque(list: &HostList, lookup: Lookup<'_>, token: Token, boot: Option<BootFrame>) -> Result<Opaque, &'static str> {
     let samples = input(lookup, SAMPLES, "the opaque samples are not bound")?;
-    let material = input(lookup, MATERIAL, "the material guide is not bound")?;
+    let (material, direct_material) = input_binding(lookup, MATERIAL, "the material guide is not bound")?;
     let exposure = input(lookup, EXPOSURE, "the exposure is not bound")?;
     let outputs = [opaque_output(list, lookup, 0)?, opaque_output(list, lookup, 1)?];
     let extent = live_render()?;
@@ -748,7 +761,7 @@ fn opaque(list: &HostList, lookup: Lookup<'_>, token: Token, boot: Option<BootFr
         .ok_or("the energy scale constants have no usable backing")?;
     let frame = resolve_gpu_constant_slice(list, lookup(FRAME.0, FRAME.1))
         .ok_or("the frame constants have no usable backing")?;
-    Ok(Opaque { samples, rays, title_rays, material, exposure, outputs, scales, frame, extent })
+    Ok(Opaque { samples, rays, title_rays, material, direct_material, exposure, outputs, scales, frame, extent })
 }
 
 fn boot_opaque_rays(
@@ -782,6 +795,7 @@ impl Drop for Readable<'_> {
 fn readable<'a, 'tex>(
     list: &'a HostList,
     reads: impl IntoIterator<Item = &'tex Arc<HostTexture>>,
+    dispatch_srv: Option<&Arc<HostTexture>>,
 ) -> Result<Readable<'a>, &'static str> {
     crate::barriers::flush(list);
     let mut done: Vec<*const HostTexture> = Vec::new();
@@ -791,7 +805,13 @@ fn readable<'a, 'tex>(
             continue;
         }
         done.push(Arc::as_ptr(copy));
-        match list.guide_layout_of_now(copy, 0) {
+        let current = list.guide_layout_of_now(copy, 0);
+        let layout = if dispatch_srv.is_some_and(|srv| Arc::ptr_eq(srv, copy)) {
+            crate::dlss::guide_entry_layout(current, surfaces::ordered_layout0(list, copy), true)
+        } else {
+            current
+        };
+        match layout {
             None => {}
             Some(crate::barriers::LAYOUT_UNDEFINED) => return Err("a raw reflection input has no defined layout"),
             Some(layout) if crate::barriers::holds(layout, crate::barriers::ACCESS_SHADER_RESOURCE) => {}
@@ -812,7 +832,8 @@ fn readable<'a, 'tex>(
 
 fn record_energy(list: &HostList, token: Token, opaque: &Opaque, boot: Option<BootFrame>) -> Result<(), &'static str> {
     let reads = [&opaque.samples.copy, &opaque.material.copy, &opaque.exposure.copy];
-    let _readable = readable(list, reads.into_iter().chain(&opaque.title_rays))?;
+    let material = opaque.direct_material.then_some(&opaque.material.copy);
+    let _readable = readable(list, reads.into_iter().chain(&opaque.title_rays), material)?;
     let fault = state::fault();
     let ray_grid = trace_grid(opaque.extent);
     let readback = energy::record(
@@ -971,7 +992,7 @@ fn record_layer(list: &HostList, layer: layers::Layer, token: Token, layered: &L
         token.knobs.keep,
         tint(state::fault()),
     )?;
-    let _readable = readable(list, [&layered.samples.copy, &layered.owners.copy])?;
+    let _readable = readable(list, [&layered.samples.copy, &layered.owners.copy], None)?;
     let (to, back): (Vec<_>, Vec<_>) = layered.outputs.iter().enumerate().filter_map(|(i, (target, layout))| {
         let same = i == 1 && first.resource() == second.resource();
         if same { None } else { layer_barriers(list, target, *layout) }
@@ -1394,7 +1415,7 @@ fn hit_chain(
         })
         .map(|traced| (traced.distance.clone(), traced.owners.clone()))
         .ok_or("the trace of this frame is no longer held")?;
-    let _readable = readable(list, [&copies.0, &copies.1])?;
+    let _readable = readable(list, [&copies.0, &copies.1], None)?;
     record_surface_chain(list, &trace, depth, diffuse_albedo, targets, jitter, token, Some(surfaces::FrameKey::Legacy(frame)))
         .map(drop)
 }
@@ -1611,6 +1632,18 @@ mod tests {
         assert_eq!(crate::resource::alias_of(alias), Some(producer));
 
         let producer_copy = crate::resource::host_copy(producer).unwrap();
+        let direct = |resource: This| {
+            input_binding(&|_, _| Some(View::Shader(resource as usize, None)), MATERIAL, "missing").unwrap().1
+        };
+        assert!(direct(producer));
+        assert!(!direct(alias));
+        let uav = |_, _| Some(View::Unordered(producer as usize, 0, None));
+        assert!(!input_binding(&uav, MATERIAL, "missing").unwrap().1);
+        let entry = crate::dlss::guide_entry_layout;
+        assert_eq!(entry(Some(3), None, true), None, "a stale UAV snapshot cannot bracket the dispatch");
+        assert_eq!(entry(Some(3), Some(1), true), Some(1));
+        assert_eq!(entry(Some(1), Some(3), true), Some(3));
+        assert_eq!(entry(Some(3), None, false), Some(3));
         let input = texture(View::Shader(alias as usize, None)).unwrap();
         assert!(!Arc::ptr_eq(&input.copy, &producer_copy));
         let resolved = input.clone().into_input(crate::resource::host_copy).unwrap();
