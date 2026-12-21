@@ -19,10 +19,13 @@
 //! - `clock <at_sec> <h> <m> <s>`               scheduled zone clock change
 //! - `weather <name_or_hash>`                   sets zone weather at t=0 (JOAAT name or u32/0x hash)
 //! - `weather <at_sec> <name_or_hash>`          scheduled zone weather change
+//! - `point <t_sec> <x> <y> <z> <pitch> <yaw>`  camera keyframe (`p` shorthand alias also accepted)
 //!
 //! `LARP_BENCH_LOCK_CONDITIONS=1` holds the requested weather until cleanup
 //! and keeps the clock in the requested minute, including during settle.
-//! - `point <t_sec> <x> <y> <z> <pitch> <yaw>`  camera keyframe (`p` shorthand alias also accepted)
+//! For visual checks only, `LARP_BENCH_SHOT_FRAMES=1:125,3:450` requests F11
+//! screenshots by one-based zone and zero-based flight tick. Use fixed_dt,
+//! leave time between shots, and exclude capture runs from timings.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -791,6 +794,21 @@ enum Phase {
     Done,
 }
 
+fn shot_frames(setting: &str, zones: usize) -> Vec<(usize, u32)> {
+    let mut shots: Vec<_> = setting
+        .split(',')
+        .filter_map(|pair| {
+            let (zone, tick) = pair.trim().split_once(':')?;
+            let zone = zone.parse::<usize>().ok()?.checked_sub(1)?;
+            let tick = tick.parse::<u32>().ok()?;
+            (zone < zones).then_some((zone, tick))
+        })
+        .collect();
+    shots.sort_unstable();
+    shots.dedup();
+    shots
+}
+
 struct State {
     route: Route,
     phase: Phase,
@@ -806,6 +824,7 @@ struct State {
     weather_done: usize,
     lock_conditions: bool,
     weather_held: bool,
+    shots: Vec<(usize, u32)>,
     election: Election,
     election_started: Option<Instant>,
     owner: Option<u32>,
@@ -846,6 +865,7 @@ impl State {
             weather_done: 0,
             lock_conditions: false,
             weather_held: false,
+            shots: Vec::new(),
             election: Election::default(),
             election_started: None,
             owner: None,
@@ -945,6 +965,9 @@ pub fn init() {
             );
             let mut state = State::new(route);
             state.lock_conditions = std::env::var("LARP_BENCH_LOCK_CONDITIONS").as_deref() == Ok("1");
+            if let Ok(requests) = std::env::var("LARP_BENCH_SHOT_FRAMES") {
+                state.shots = shot_frames(&requests, state.route.zones.len());
+            }
             *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
             qa_remote::set_route_state(qa_remote::ROUTE_WAIT_WORLD, 0, 1000, 0);
             ACTIVE.store(true, Ordering::Release);
@@ -1542,6 +1565,10 @@ unsafe fn step_locked(base: usize) {
 
             rendered_camera_telemetry(rendered, dist3(velocity, [0.0; 3]), s.route.fov);
             qa_remote::set_route_state(qa_remote::ROUTE_FLY, zone as u32, adherence, frame_idx);
+            if !s.shots.is_empty() && s.shots.binary_search(&(zone, frame_idx)).is_ok() {
+                tracing::info!(zone = zone + 1, frame_idx, ?pos, "bench_route: requesting screenshot");
+                larp_gpu::hdrshot::key();
+            }
             let _ = unsafe { watch_takeover(base, s, now, pos, [pitch, yaw], velocity, rendered) };
             if matches!(s.phase, Phase::Done) {
                 return;
@@ -1601,6 +1628,15 @@ unsafe fn step_locked(base: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screenshot_ticks_are_unique_and_bounded_by_zone() {
+        assert!(shot_frames("", 2).is_empty());
+        assert_eq!(
+            shot_frames("3:42, 1:0,3:42,0:4,4:7,1:-5,x,2:15", 3),
+            [(0, 0), (1, 15), (2, 42)]
+        );
+    }
 
     #[test]
     fn parse_clean_route_with_fixed_dt_clock_weather_and_points() {
