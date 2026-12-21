@@ -1392,6 +1392,9 @@ pub(crate) struct HostTexture {
     /// (`HostList::stated_all`), used by `HostList::guide_layout_of_now` when an earlier
     /// G-buffer command list has recorded a non-undefined layout but not yet submitted.
     recorded_layout0: std::sync::atomic::AtomicU32,
+    /// A private depth buffer sampled after the title's last water pass.
+    /// Tied to this backing, so a recycled title address cannot inherit it.
+    water_depth: std::sync::atomic::AtomicBool,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
     /// Cached `(MipLevels.max(1), DepthOrArraySize.max(1))` from the host
@@ -2506,6 +2509,7 @@ impl HostTexture {
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
             recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
+            water_depth: std::sync::atomic::AtomicBool::new(false),
             shape: shape_of(&texture, &desc),
             view_bounds: (u32::from(desc.MipLevels).max(1), u32::from(desc.DepthOrArraySize).max(1)),
             pooled: crate::poolheap::pooled(&texture),
@@ -2563,6 +2567,14 @@ impl HostTexture {
     /// other members' too.
     pub(crate) fn pooled(&self) -> bool {
         self.pooled
+    }
+
+    pub(crate) fn mark_water_depth(&self) {
+        self.water_depth.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn water_depth(&self) -> bool {
+        self.water_depth.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Whether this title texture belongs to the render-target alias pool

@@ -223,6 +223,10 @@ impl TitleView {
                     None
                 } else if let Some(prefix) = prefix.as_ref() {
                     list.layout_from(&self.copy, 0, prefix_layout0(prefix, &self.copy))
+                } else if self.copy.water_depth() {
+                    // A concurrently recording list can be for the next frame.
+                    // Its layout cannot revive a discarded depth buffer.
+                    list.layout_of_now(&self.copy, 0)
                 } else {
                     list.guide_layout_of_now(&self.copy, 0)
                 }
@@ -693,6 +697,12 @@ fn note_views(
                 dropped(&WATER_DROPPED, "water", "the roughness bias has no retained backing");
                 return false;
             };
+            if depth.alias == Alias::None && !depth.copy.pooled()
+                && depth.copy.desc().Format == DXGI_FORMAT_R32_TYPELESS
+                && depth.copy.desc().Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+            {
+                depth.copy.mark_water_depth();
+            }
             captured(frame, |held| {
                 held.merge(Held {
                     water: Some(WaterPrepass { surface, depth, hit, bias }),

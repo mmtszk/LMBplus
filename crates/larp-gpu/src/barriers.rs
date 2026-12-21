@@ -597,6 +597,15 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
     (layout, access, sync)
 }
 
+/// The water prepass has one more reader in the host reconstruction pass.
+/// Only extend an existing shader read. A real discard or split must stand.
+fn keep_water_read(layout: [u32; 2], flags: u32, sync: [u32; 2], before: (u32, u32, u32)) -> bool {
+    layout[0] != LAYOUT_UNDEFINED && layout[1] == LAYOUT_UNDEFINED
+        && flags == 0 && !sync.contains(&SYNC_SPLIT)
+        && before.0 == LAYOUT_GENERIC_READ && before.1 & ACCESS_SHADER_RESOURCE != 0
+        && before.2 != SYNC_NONE
+}
+
 /// Maps both sides of a title texture barrier. Only when exactly one side is
 /// `LAYOUT_UNDEFINED` does the spec require `ACCESS_NO_ACCESS` on that side;
 /// `UNDEFINED -> UNDEFINED` is an access-only memory barrier and preserves
@@ -1634,6 +1643,13 @@ impl Read {
                     }
                     self.guide_discard = Some((slot, r.layout, kept));
                 }
+            } else if is_undef_transition && copy.water_depth() && !copy.pooled() && twin.is_none()
+                && keep_water_read(r.layout, r.flags, r.sync, before)
+                && crate::resource::alias_of(resource).is_none()
+            {
+                // Preserve both layout and access. SYNC_NONE would prohibit
+                // the later dispatch in this ExecuteCommandLists scope.
+                after = before;
             }
             let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, copy)) {
                 Some(at) => at,
@@ -4951,6 +4967,21 @@ mod s3_fastclear_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_depth_extends_only_a_read_without_an_explicit_discard() {
+        let release = [LAYOUT_GENERIC_READ, LAYOUT_UNDEFINED];
+        let scope = [0x1200, SYNC_NONE];
+        let read = (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE, 0x1200);
+        assert!(keep_water_read(release, 0, scope, read));
+        assert!(!keep_water_read(release, 1, scope, read));
+        assert!(!keep_water_read(release, 0, [SYNC_SPLIT, SYNC_NONE], read));
+        assert!(!keep_water_read(release, 0, [0x1200, SYNC_SPLIT], read));
+        assert!(!keep_water_read([LAYOUT_UNDEFINED; 2], 0, scope, read));
+        assert!(!keep_water_read([LAYOUT_GENERIC_READ, LAYOUT_DEPTH_STENCIL_WRITE], 0, scope, read));
+        assert!(!keep_water_read(release, 0, scope, (LAYOUT_DEPTH_STENCIL_WRITE, ACCESS_DEPTH_STENCIL_WRITE, 0x20)));
+        assert!(!keep_water_read(release, 0, scope, (LAYOUT_GENERIC_READ, ACCESS_COPY_SOURCE, 0x200)));
+    }
 
     #[test]
     fn promoted_alias_discard_keeps_metadata_initialization_and_restores_shader_layout() {
