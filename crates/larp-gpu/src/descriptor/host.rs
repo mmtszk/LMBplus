@@ -873,6 +873,17 @@ const PORTABLE_VIEWS: u32 = 1_000_000;
 /// or past it reads.
 const UNCAPPED_VIEWS: u32 = 1 << 21;
 
+fn select_view_limit(reported: Option<u32>, wide_ready: bool, fits: impl FnOnce(u32) -> bool) -> u32 {
+    // Older runtimes may not expose Options19. Keep the allocation probe
+    // for them and for hardware with a wider heap, but never deliberately
+    // submit an out-of-range descriptor count against a known limit.
+    if wide_ready && reported.is_none_or(|max| max == 0 || max >= UNCAPPED_VIEWS) && fits(UNCAPPED_VIEWS) {
+        UNCAPPED_VIEWS
+    } else {
+        PORTABLE_VIEWS
+    }
+}
+
 /// Picks, once, the null slot at the end of every host view heap and tells
 /// the translator now (`set_view_heap_limit`) instead of when the title's
 /// heap is made: a shader keeps the limit it was translated with, and the
@@ -904,14 +915,23 @@ pub(crate) fn probe_view_limit() {
             made.is_ok()
         };
         let missing_wide_variants = crate::shader_replace::missing_wide_variants();
-        let views = if missing_wide_variants == 0 && fits(UNCAPPED_VIEWS) {
-            UNCAPPED_VIEWS
-        } else {
-            PORTABLE_VIEWS
-        };
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+        // SAFETY: Options19 is output-only and the size matches its storage.
+        let reported = unsafe {
+            crate::feature_support::check(
+                &host.device,
+                D3D12_FEATURE_D3D12_OPTIONS19,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+        }
+        .ok()
+        .map(|()| options.MaxViewDescriptorHeapSize);
+        let views = select_view_limit(reported, missing_wide_variants == 0, fits);
         tracing::info!(
             views,
             missing_wide_variants,
+            reported,
             "host view heaps: hold {views} views, view indices are clamped to the null slot at the end from the first \
              shader on"
         );
@@ -6673,6 +6693,18 @@ fn descriptor_stripes_mode() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_heap_probe_respects_known_limits_and_still_checks_allocation() {
+        let forbidden = |_| panic!("invalid or unusable heap must not be probed");
+        assert_eq!(select_view_limit(Some(PORTABLE_VIEWS), true, forbidden), PORTABLE_VIEWS);
+        assert_eq!(select_view_limit(Some(UNCAPPED_VIEWS - 1), true, forbidden), PORTABLE_VIEWS);
+        assert_eq!(select_view_limit(None, false, forbidden), PORTABLE_VIEWS);
+        for limit in [None, Some(0), Some(UNCAPPED_VIEWS), Some(u32::MAX)] {
+            assert_eq!(select_view_limit(limit, true, |n| n == UNCAPPED_VIEWS), UNCAPPED_VIEWS);
+            assert_eq!(select_view_limit(limit, true, |_| false), PORTABLE_VIEWS);
+        }
+    }
 
     fn cpu(ptr: usize) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr }
