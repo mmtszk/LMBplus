@@ -2,6 +2,12 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## 2026-12-21 - Direct GPU commands
+
+- Added opt-in `LARP_TRACE_DIRECT_DROPS` logging for direct draws, indexed draws, mesh dispatches and compute dispatches. The log captures the command, rejection reason and pipeline identity without requesting a second pipeline compilation.
+- Added three graphics pipeline keys to the existing startup list. This uses the existing residency policy and preserves the 1 ms worker wait budget, shader translations and adapter, driver and PIX cache boundaries.
+- Added regression coverage for drop classification and updated the sorted seed list check.
+
 ## 2026-12-21 · P0 regression fixes
 
 Compared with the [first LMBplus build](https://github.com/mmtszk/LMBplus/commit/1b1ea32d121f21eb1f6c17154b998898c9203209), the performance profile and shader translation policy are unchanged.

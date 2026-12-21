@@ -46,6 +46,27 @@ The current scope covers regression tests, Direct3D 12 validation and a short ga
 
 ## P1 performance and image quality
 
+### First-use pipeline observations
+
+On the RTX 5090, two runs of the same Zen 5 executable used separate copies of the initial cache. Both used the same three laps of five scripted scenes at 3440 by 1440, with HDR and RR enabled and frame generation off. A reconstructed the previous startup set. B added three shipped keys and two locally learned keys. The latter two remain local. The driver cache could carry over from A to B.
+
+| Metric | A | B |
+|---|---:|---:|
+| Resident graphics PSOs after warmup | 3,212 | 3,217 |
+| Direct commands omitted in measured scenes | 24 | 1 |
+| Direct commands omitted including transitions | 25 | 1 |
+| Total pipeline waits in measured scenes | 22.81 ms | 12.42 ms |
+| Average FPS | 54.44 | 54.22 |
+| 1% low | 41.00 | 37.36 |
+| Frame time p99 | 23.39 ms | 23.56 ms |
+| Mean private working set across the route | 10,845 MiB | 10,782 MiB |
+
+All observed omissions were mesh dispatches waiting for a pipeline. The same position-only pipeline was requested in both runs and missed three commands in A and zero in B. Different objects appeared on the route. The history file cannot establish whether the two locally seeded pipelines were requested again. These measurements do not isolate the effect of the three shipped keys or establish an FPS improvement.
+
+A 160.48 ms frame in scene 14 of B had no pending pipeline or additional pipeline wait. Window focus changed later. Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. The next check should trace the long frame alongside device and audio events, hold window focus fixed and repeat with the same driver cache state. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
+
+### Remaining work
+
 | Area and starting points | Evidence and next decision | How to verify |
 |---|---|---|
 | RAM · `crates/larp-gpu/src/draw.rs`, `State::resolve_static_views`, `StaticViewPool` | The optional 64-entry pool reduced table capacity in diagnostic runs. Small pools created allocation churn. Evaluate it separately from compiler collection and avoid sharing live descriptors. | Measure active and idle sets, allocation volume, private working set, commit and p99. Include wraparound, list reset and concurrent reuse tests. |

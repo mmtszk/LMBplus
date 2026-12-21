@@ -86,6 +86,12 @@ The reference profile starts from High End PC with the Series X console setting.
 
 These choices belong to the local profile. Removing a key restores the runtime's normal policy for that setting. The optional table pool, compiler-worker collection, two-hit cache admission and deferred list translation remain off in the prepared profile.
 
+### Trace a missing draw
+
+For a short diagnostic run, set `LARP_TRACE_DIRECT_DROPS=1` and `LARP_LOG=info` in the process environment. Search the runtime log for `LARP_DIRECT_DROP`. Each entry includes a cumulative event number, the command kind, reason, pipeline key, first shader hash, title frame and the presentation counter sampled at recording time. Recording and presentation can overlap, so use the cumulative event number to match the QA counter. Remove the trace flag for normal play.
+
+The `being_made` reason identifies a lookup that missed a pending pipeline. A failed pipeline, a missing handle and a failure during draw preparation have separate labels. The counter covers direct commands. Indirect execution has separate diagnostics. A missing command can affect a small part of an image even when the frame time is normal.
+
 ## Validation and measured results
 
 ### Confirmed checks
