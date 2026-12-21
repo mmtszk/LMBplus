@@ -93,6 +93,15 @@ pub(crate) struct TitleView {
 }
 
 impl TitleView {
+    fn keep_private_read(&self, formats: &[DXGI_FORMAT], flags: D3D12_RESOURCE_FLAGS) {
+        let desc = self.copy.desc();
+        if self.kind == Kind::Shader && !self.counter && self.alias == Alias::None
+            && !self.copy.pooled() && formats.contains(&desc.Format) && desc.Flags.contains(flags)
+        {
+            self.copy.mark_reflection_input();
+        }
+    }
+
     pub(crate) fn bound(list: &HostList, view: Option<View>, used_by_title: bool) -> Option<Self> {
         let (resource, kind, counter, words) = match view? {
             View::Shader(resource, words) => (resource, Kind::Shader, false, words),
@@ -223,9 +232,9 @@ impl TitleView {
                     None
                 } else if let Some(prefix) = prefix.as_ref() {
                     list.layout_from(&self.copy, 0, prefix_layout0(prefix, &self.copy))
-                } else if self.copy.water_depth() {
+                } else if self.copy.reflection_input() {
                     // A concurrently recording list can be for the next frame.
-                    // Its layout cannot revive a discarded depth buffer.
+                    // Its layout cannot revive a discarded input.
                     list.layout_of_now(&self.copy, 0)
                 } else {
                     list.guide_layout_of_now(&self.copy, 0)
@@ -697,12 +706,7 @@ fn note_views(
                 dropped(&WATER_DROPPED, "water", "the roughness bias has no retained backing");
                 return false;
             };
-            if depth.alias == Alias::None && !depth.copy.pooled()
-                && depth.copy.desc().Format == DXGI_FORMAT_R32_TYPELESS
-                && depth.copy.desc().Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
-            {
-                depth.copy.mark_water_depth();
-            }
+            depth.keep_private_read(&[DXGI_FORMAT_R32_TYPELESS], D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
             captured(frame, |held| {
                 held.merge(Held {
                     water: Some(WaterPrepass { surface, depth, hit, bias }),
@@ -715,6 +719,9 @@ fn note_views(
         }
         state::WATER_RESOLVE => {
             let owners = view(WATER_OWNERS, Kind::Shader);
+            if let Some(view) = &owners {
+                view.keep_private_read(OWNER_FORMATS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            }
             let noted = owners.is_some();
             captured(frame, |held| {
                 held.water_owners_seen = true;
@@ -730,6 +737,9 @@ fn note_views(
                 return false;
             };
             let owners = view(GLASS_OWNERS, Kind::Shader);
+            if let Some(view) = &owners {
+                view.keep_private_read(OWNER_FORMATS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            }
             captured(frame, |held| {
                 held.merge(Held { glass: Some(GlassResolve { layer, distance, owners }), ..Held::default() });
             });
@@ -1513,6 +1523,31 @@ mod tests {
             diffuse_albedo: &stage.albedo,
             policy,
         }
+    }
+
+    #[test]
+    fn rrraw_surfaces_keep_only_an_unaliased_owners_srv() {
+        let host = crate::host::host().unwrap();
+        let mut f = Fixture::on_device(host.device.clone());
+        let mut input = title(&mut f, [4, 2], DXGI_FORMAT_R32_UINT, 4, SHADER_RESOURCE, Kind::Unordered).view;
+        let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        input.keep_private_read(OWNER_FORMATS, uav);
+        assert!(!input.copy.reflection_input());
+        input.kind = Kind::Shader;
+        for alias in [Alias::Live, Alias::Stale] {
+            input.alias = alias;
+            input.keep_private_read(OWNER_FORMATS, uav);
+            assert!(!input.copy.reflection_input());
+        }
+        input.alias = Alias::None;
+        input.keep_private_read(RAY_FORMATS, uav);
+        input.keep_private_read(OWNER_FORMATS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        assert!(!input.copy.reflection_input());
+        input.keep_private_read(OWNER_FORMATS, uav);
+        assert!(input.copy.reflection_input());
+        let other = title(&mut f, [4, 2], DXGI_FORMAT_R32_UINT, 4, SHADER_RESOURCE, Kind::Shader);
+        other.view.keep_private_read(OWNER_FORMATS, uav);
+        assert!(!other.view.copy.reflection_input());
     }
 
     #[test]
