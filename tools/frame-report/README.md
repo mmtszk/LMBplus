@@ -1,5 +1,27 @@
 # Compare frame timing windows
 
+## Check display state before a Windows benchmark
+
+Use the optional guard with a benchmark command that waits for the measured
+process to finish. For example, from this directory run
+
+    python guard_display.py display.json -- python benchmark.py
+
+Replace `python benchmark.py` with your own command. Use a new report path
+for each run. The guard waits up to 15 seconds for both the Windows session
+and console display states to stay on for three seconds. If either state is
+unknown, off or dimmed at the deadline, the command does not start. This is
+intended for a local desktop with an active screen.
+
+The JSON records UTC timestamps, the performance counter in seconds, and
+display states (0 off, 1 on, 2 dimmed). A change during the command sets
+`display_changed` and prints a warning. The tool preserves the command's
+exit code and every measured frame. Keep flagged results separate and
+check window focus from the frame trace as well. The guard leaves focus
+and power settings alone.
+
+## Read a frame log
+
 Run with Python 3.9 or newer. Give the log, a start (inclusive), an end
 (exclusive) and a new output stem. Use the same scene and settings for each run.
 

@@ -11,10 +11,10 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Fix the original engine and launcher regressions and record the [validation results and exclusions](#validation-record).
 - [x] Add optional direct-command tracing and three graphics pipeline keys to the startup list. Verify that native Windows caches remain isolated by adapter, driver and PIX state.
 - [x] Run the [short pipeline comparison](#first-use-pipeline-observations) and repeat the final three scenes. The local comparison included two extra keys learned during the control run.
+- [x] Investigate the 160.48 ms frame and repeat both full routes with stable display state and foreground focus. See the [event timeline and results](#display-wake-and-frame-pacing). Capture a scheduler trace if the stall recurs.
 
 ### Next tasks in priority order
 
-- [ ] **P0 - Investigate the 160.48 ms frame.** Revisit the third pass through the green area with fixed window focus. Correlate presentation, CPU scheduling, audio endpoint events and GPU work. Record 1% low and the worst frame for the full route. The cause remains open.
 - [ ] **P0 - Verify the shipped configuration.** Compare the previous startup list with only the three new built-in keys, using independent copies of the same cache. Match actual pipeline requests, alternate run order and record startup time, private RAM, omissions and frame times. Keep the two locally learned keys out of this comparison.
 - [ ] **P0 - Complete release validation.** Check live F10 and frame generation transitions, compare aligned RT captures and investigate D3D12 warning IDs 820, 989 and 1356. Track sustained sessions separately in [deferred checks](#deferred-checks).
 - [ ] **P1 - Trace the remaining mesh omission.** Revisit the canal on the second lap with `LARP_TRACE_DIRECT_DROPS=1`. Check the character material in adjacent frames and confirm repeated use before expanding the startup list.
@@ -80,11 +80,28 @@ On the RTX 5090, two runs of the same Zen 5 executable used separate copies of t
 
 All observed omissions were mesh dispatches waiting for a pipeline. The same position-only pipeline was requested in both runs and missed three commands in A and zero in B. Different objects appeared on the route. The history file cannot establish whether the two locally seeded pipelines were requested again. These measurements do not isolate the effect of the three shipped keys or establish an FPS improvement.
 
-A 160.48 ms frame in scene 14 of B had no pending pipeline or additional pipeline wait. Window focus changed later. Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. The next check should trace the long frame alongside device and audio events, hold window focus fixed and repeat with the same driver cache state. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
+Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
 
 The targeted rerun covered night, the green area and the return to the city with the window in the foreground. All 2,695 measured frames were recorded, with zero direct omissions. The longest frame in the green area took 28.19 ms. The rerun did not reproduce the stall and omitted the first two laps.
 
 For the PSO update, 78 game-library tests and 2,459 GPU-library tests passed with the local shader corpus and info logging. The GPU suite skipped 124 cases. The separate Debug Layer subset passed 89 tests with one ignored, and all 11 selected hardware cases passed. These suites overlap.
+
+### Display wake and frame pacing
+
+The 160.48 ms interval in scene 14 of the original B run ended about 2 ms after Windows recorded an input wake (Kernel-Power 566). Audio event 179 reported the display on about 23 ms later. Audio device changes continued until about 778 ms after presentation. No pipeline was pending and neither pipeline waits nor direct omissions increased across the 34 presentations in that interval. Foreground focus returned 6.53 seconds after the long frame.
+
+The repeat used the same executable, route and settings with fresh copies of the initial application cache, in B then A order. Both runs stayed in the foreground with no display transitions or missing samples. Metrics cover all recorded frames in the 15 measured scenes, excluding transitions.
+
+| Repeat | Frames | Mean FPS | 1% low (FPS) | p99 (ms) | Worst (ms) | Direct omissions |
+|---|---:|---:|---:|---:|---:|---:|
+| A, previous list | 12,029 | 54.62 | 41.45 | 23.20 | 30.91 | 40 |
+| B, five extra keys | 11,965 | 54.77 | 41.55 | 23.19 | 26.83 | 0 |
+
+The omission counter rose in 18 frames in A. None of those frames or their two nearest presentations on either side fell in the slowest 1%. This comparison does not assess missing geometry.
+
+At camera step 87 in scene 14, B took 19.19 ms on the repeat. The timing points to a display wake as the likely trigger. The exact blocking operation remains unknown. The repeat did not reproduce the original 1% low loss. A single pair with variable scene content and a shared driver cache cannot isolate the effect of the five keys.
+
+Use the optional [Windows display guard](tools/frame-report/README.md#check-display-state-before-a-windows-benchmark) and verify foreground focus separately. Keep runs with transitions for diagnosis. If the stall returns, capture ETW thread scheduling, GPU queues, DPC and audio activity against the presentation timestamps before changing the renderer.
 
 ### Remaining work
 
