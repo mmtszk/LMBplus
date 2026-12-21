@@ -456,6 +456,19 @@ fn stable_texture(extent: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resourc
     resource.ok_or("creating a raw reflection texture returned no resource")
 }
 
+/// A producer on another recording worker may already have turned the
+/// last submitted UAV into a generic read before this snapshot runs.
+/// Only an ordered transition can justify bracketing the copy. A stale
+/// write otherwise invalidates this optional snapshot, not the resource.
+fn snapshot_source_layout(ordered: Option<u32>, tracked: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    use crate::barriers::{ACCESS_COPY_SOURCE, LAYOUT_UNDEFINED, holds};
+    match ordered {
+        Some(LAYOUT_UNDEFINED) => None,
+        Some(layout) => Some(layout),
+        None => tracked().filter(|&layout| holds(layout, ACCESS_COPY_SOURCE)),
+    }
+}
+
 /// Leaves the reserved texture in its read state between submitted lists.
 fn copy_to_stable(
     list: &HostList,
@@ -468,8 +481,7 @@ fn copy_to_stable(
     let resource = &copy.texture;
     energy::check_texture(resource, extent, format)?;
     crate::barriers::flush(list);
-    let layout = list.guide_layout_of_now(copy, 0)
-        .filter(|layout| *layout != crate::barriers::LAYOUT_UNDEFINED)
+    let layout = snapshot_source_layout(surfaces::ordered_layout0(list, copy), || list.guide_layout_of_now(copy, 0))
         .ok_or("raw reflection copy source layout is unknown")?;
     let bracket = (!crate::barriers::holds(layout, crate::barriers::ACCESS_COPY_SOURCE))
         .then(|| crate::barriers::around(resource, [0; 6], layout, crate::barriers::ACCESS_COPY_SOURCE));
@@ -1681,6 +1693,20 @@ mod tests {
         release_paging_test_texture(producer);
         // The placed views remain in the address cache.
         std::mem::forget(memory);
+    }
+
+    #[test]
+    fn rrraw_snapshot_never_transitions_from_a_stale_write() {
+        use crate::barriers::{LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS as UAV};
+        for stale in [None, Some(LAYOUT_UNDEFINED), Some(UAV), Some(2), Some(6)] {
+            assert_eq!(snapshot_source_layout(None, || stale), None);
+        }
+        for read in [0, 1, 7] {
+            assert_eq!(snapshot_source_layout(None, || Some(read)), Some(read));
+            assert_eq!(snapshot_source_layout(Some(UAV), || Some(read)), Some(UAV));
+            assert_eq!(snapshot_source_layout(Some(read), || panic!("ordered read")), Some(read));
+            assert_eq!(snapshot_source_layout(Some(LAYOUT_UNDEFINED), || Some(read)), None);
+        }
     }
 
     #[test]
