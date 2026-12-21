@@ -229,19 +229,38 @@ impl TitleView {
             layout: PREFIX_LAYOUTS.with(|prefix| {
                 let prefix = prefix.borrow();
                 if self.copy.pooled() {
-                    None
-                } else if let Some(prefix) = prefix.as_ref() {
-                    list.layout_from(&self.copy, 0, prefix_layout0(prefix, &self.copy))
+                    return None;
+                }
+                let prior = prefix.as_ref().and_then(|p| prefix_layout0(p, &self.copy));
+                let current = if prefix.is_some() {
+                    list.layout_from(&self.copy, 0, prior)
                 } else if self.copy.reflection_input() {
                     // A concurrently recording list can be for the next frame.
                     // Its layout cannot revive a discarded input.
                     list.layout_of_now(&self.copy, 0)
                 } else {
                     list.guide_layout_of_now(&self.copy, 0)
+                };
+                if usage == Use::Read && state::boot_surfaces() {
+                    captured_read_layout(current, || list.ordered_layout0(&self.copy, prior))
+                } else {
+                    current
                 }
             }),
         }
     }
+}
+
+/// On a raw boot, a producer may still be recording on another worker.
+/// A sampled input needs no transition when already readable. For a
+/// bracket, require the exact predecessor in this list or its prefix.
+/// Otherwise omit the optional layer until its read can be established.
+fn captured_read_layout(current: Option<u32>, ordered: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    let layout = current?;
+    if layout == barriers::LAYOUT_UNDEFINED || held(layout, Use::Read) {
+        return current;
+    }
+    ordered()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1169,6 +1188,20 @@ mod tests {
             extent: [8, 4],
             writable: true,
             layout: Some(layout),
+        }
+    }
+
+    #[test]
+    fn rrraw_surfaces_skip_speculative_brackets_for_in_flight_producers() {
+        for stale in [UNORDERED, 4] {
+            assert_eq!(captured_read_layout(Some(stale), || None), None);
+            assert_eq!(captured_read_layout(Some(stale), || Some(stale)), Some(stale));
+            assert_eq!(captured_read_layout(Some(stale), || Some(1)), Some(1));
+            let discarded = Some(barriers::LAYOUT_UNDEFINED);
+            assert_eq!(captured_read_layout(Some(stale), || discarded), discarded);
+        }
+        for current in [None, Some(1), Some(SHADER_RESOURCE), Some(barriers::LAYOUT_UNDEFINED)] {
+            assert_eq!(captured_read_layout(current, || panic!("no transition expected")), current);
         }
     }
 
