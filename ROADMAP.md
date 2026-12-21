@@ -13,11 +13,12 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Run the [short pipeline comparison](#first-use-pipeline-observations) and repeat the final three scenes. The local comparison included two extra keys learned during the control run.
 - [x] Investigate the 160.48 ms frame and repeat both full routes with stable display state and foreground focus. See the [event timeline and results](#display-wake-and-frame-pacing). Capture a scheduler trace if the stall recurs.
 - [x] Test the [three built-in PSOs](#three-built-in-psos) without the two local additions. Verify first-use readiness on D3D12 and compare two pairs of five-scene runs in opposite orders.
+- [x] Run [short release validation](#short-release-validation) for F10, frame generation, RT captures and D3D12 warnings. Fix the overlay errors exposed by the direct queue test.
 
 ### Next tasks in priority order
 
-- [ ] **P0 - Trace the remaining 1% low difference.** After the [idle desktop repeat](#idle-desktop-repeat), capture CPU scheduling and GPU queues on the street and night sections. Match gameplay requests for `52612…8f76` and `d20e0…32ef` within each pair before attributing the difference to residency.
-- [ ] **P0 - Complete release validation.** Check live F10 and frame generation transitions, compare aligned RT captures and investigate D3D12 warning IDs 820, 989 and 1356. Track sustained sessions separately in [deferred checks](#deferred-checks).
+- [ ] **P0 - Explain transient frame generation pauses.** Reproduce the startup interval with Auto and 2x, with and without the menu. Correlate `dlssfg.rs` calls to `invalidate_inputs` and `peek_submitted_for_watchdog` with RR input validity and presentation timestamps. Check whether each pause is expected and whether generation resumes without a reset.
+- [ ] **P0 - Attribute the remaining D3D12 warnings.** Use the [short validation results](#short-release-validation) to trace clear targets, feature queries and barrier submissions. Require zero validation errors in the isolated overlay and gameplay checks.
 - [ ] **P1 - Trace the remaining mesh omissions.** Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
 - [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
 - [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
@@ -52,6 +53,21 @@ The P0 engine workspace run recorded **5,880 passed, 6 failed and 179 ignored** 
 
 The launcher totals include a nested child test. Counting only top-level summaries gives 5,768 passing and six failing cases for the engine and 642 passing cases for each launcher run. Ignored tests are outside the coverage totals.
 
+### Short release validation
+
+On the RTX 5090, the isolated overlay test with the Debug Layer initially reported 19 resource binding errors (538) and two transition errors (527). The atlas and glass textures now enter the combined shader read state used by the shared descriptor table. Matching the ten-bit tile's optimized clear to its transparent clear removed ten warnings (820) in this test. The final queue report contained zero errors and zero warnings. All 86 selected GPU tests and 72 UI tests passed.
+
+- **Live controls.** Four F10 open/close cycles passed across three B33 sessions, including one at 2x. Win32 sent keys to the focused game. The settings inbox applied temporary FG requests. With Auto starting off, 2x required a restart. Starting with Auto at 2x or explicitly selecting native NGX allowed live changes. Each response was checked over 60 consecutive frames. A control without F10 also dropped to one presentation per frame for 1.74 s during startup (`paused_no_inputs`). Rendering continued. Physical input and clicking FG controls remain manual checks.
+- **B34 retest.** The packaged Zen 5 build reached gameplay via the startup script, passed F10 and reproduced the Auto restart requirement. In a separate native NGX profile, enabling 2x took 116 ms and disabling it took 83 ms. F10 passed in both states. Both sessions exited normally with the Debug Layer and DRED enabled, zero validation errors and no device removal. The native run recorded 81 warnings with ID 989, including 27 near enabling FG and one near disabling it. Trace these calls during resets as well as startup. The caller remains unknown.
+- **RT images.** B31 and B33 produced 11 paired captures across four scenes at 3440 x 1440, with 2000 x 832 rendering, HDR and RR enabled and FG disabled. The wall shadow region had a mean absolute luma difference of 4.45/255 and the same mean edge strength (6.48). Water reached 10.62/255. Motion and lighting differ between runs. Still images cannot establish temporal stability or isolate RT.
+- **Gameplay validation.** B33 completed five scenes with the Debug Layer and DRED, 4,350 moving frames, zero telemetry gaps, zero validation errors and no device removal. The archived B14 run used the same route with different settings. The rates below use moving frames only (4,406 on B14). Log timestamps approximate the source frame.
+
+| ID | Total B14 / B33 | Per 1,000 moving frames B14 / B33 | Next trace |
+| --- | ---: | ---: | --- |
+| 820 | 40 / 45 | 3.86 / 4.60 | Match optimized colors in `resource.rs` to actual colors in `barriers.rs::clear_range_cached` and its fallback. The gameplay mismatch differs from the missing overlay clear. |
+| 989 | 53 / 53 | 0 / 0 | All occurred during the startup phase of these two route runs. Identify the caller of the legacy feature query before changing the fallback in `feature_support.rs::check`. |
+| 1356 | 8,234 / 6,098 | 466.41 / 503.22 | Trace barrier-only lists from `host.rs::prelude` through submission. Preserve synchronization and queue ordering. |
+
 ### Deferred checks
 
 The short PSO comparison is complete. The full baseline comparison and sustained-load checks below remain open.
@@ -60,7 +76,8 @@ The short PSO comparison is complete. The full baseline comparison and sustained
 2. Compare four combinations of original and updated code with original and selected settings. Record which settings the older binary actually understands. Isolate the `bakes` policy from existing switches. Alternate order for at least three matched pairs and report the spread, rejected runs and first-driver-run costs.
 3. Hold output, HDR, RR, DLSS mode, Reflex, frame limit and weather fixed. Keep Frame Generation off. Use the same camera path, validate position and window focus, and separate transitions from moving intervals. Collect mean FPS, slowest 1% mean converted to FPS, p50/p95/p99, stalls over 33.3 and 50 ms, missed draws and PSO waits.
 4. Run each build for 30–60 minutes. Compare private working set and commit at equal points on each lap, local and non-local GPU memory, cache churn, loading stalls and shutdown. A one-time working-set reduction cannot establish a leak fix.
-5. Extend Debug Layer and DRED coverage to a sustained run with multiple scenes. Compare the B14 logs with the short P0 check. Investigate warning IDs 820, 989 and 1356. Preserve pipeline blob isolation by adapter, driver and PIX state.
+5. Extend Debug Layer and DRED coverage to a sustained run with multiple scenes. Repeat the five-scene warning analysis after any changes. Preserve pipeline blob isolation by adapter, driver and PIX state.
+6. **Deferred by request.** Trace the remaining 1% low difference. After the [idle desktop repeat](#idle-desktop-repeat), capture CPU scheduling and GPU queues on the street and night sections. Match gameplay requests for `52612…8f76` and `d20e0…32ef` within each pair before attributing the difference to residency.
 
 ## P1 performance and image quality
 
