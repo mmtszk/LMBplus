@@ -1604,10 +1604,10 @@ const CONSTANT_ADDRESS_BITS: u32 = 47;
 const PLACED_ADDRESS_BITS: u32 = 40;
 const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
 
-/// A view of placed memory without its address: whether it is unordered
-/// access, the resource description, and the view's words but the two that
-/// hold the address (10 and 11).
-type Shape = (bool, [u32; 14], [u32; 14]);
+/// A placed view without its address. Resource words 1 and 13 are always
+/// zero after placed_desc_key, as are view words 12..16 after normalization.
+/// Only these canonical zeros are implicit. The address travels in the record.
+type Shape = (bool, [u32; 12], [u32; 10]);
 
 /// The shapes by number, in pages made as the numbers reach them. A shape
 /// is written once, under [`VIEWS`]' lock, before any record names its
@@ -1952,13 +1952,22 @@ fn normalize_placed_desc(unordered: bool, desc: &[u32; 16]) -> [u32; 16] {
 fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, u64) {
     let resource = crate::resource::placed_desc_key(resource);
     let desc = normalize_placed_desc(unordered, desc);
-    let mut rest = [0u32; 14];
-    rest[..10].copy_from_slice(&desc[..10]);
-    rest[10..].copy_from_slice(&desc[12..]);
-    (
-        (unordered, resource, rest),
-        u64::from(desc[10]) | u64::from(desc[11]) << 32,
-    )
+    let mut key = [0; 12];
+    key[0] = resource[0];
+    key[1..].copy_from_slice(&resource[2..13]);
+    let mut words = [0; 10];
+    words.copy_from_slice(&desc[..10]);
+    ((unordered, key, words), u64::from(desc[10]) | u64::from(desc[11]) << 32)
+}
+
+fn expand_shape(shape: &Shape, address: u64) -> ([u32; 14], [u32; 16]) {
+    let mut resource = [0; 14];
+    resource[0] = shape.1[0];
+    resource[2..13].copy_from_slice(&shape.1[1..]);
+    let mut desc = [0; 16];
+    desc[..10].copy_from_slice(&shape.2);
+    (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+    (resource, desc)
 }
 
 /// The record words that name the view of placed memory at `address` with
@@ -1976,12 +1985,9 @@ fn placed_of(i: u32, generation: u32) -> Option<View> {
         return setnames::view(bits);
     }
     let address = if generation >> KIND_SHIFT == MIP { crate::mips::from_record(bits) } else { bits };
-    let &(unordered, resource, rest) = shape_at((payload >> PLACED_ADDRESS_BITS) as usize)?;
-    let mut desc = [0u32; 16];
-    desc[..10].copy_from_slice(&rest[..10]);
-    (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
-    desc[12..].copy_from_slice(&rest[10..]);
-    Some(View::placed(unordered, resource, desc))
+    let shape = shape_at((payload >> PLACED_ADDRESS_BITS) as usize)?;
+    let (resource, desc) = expand_shape(shape, address);
+    Some(View::placed(shape.0, resource, desc))
 }
 
 /// The record words that name the view of the mip handle `handle` with
@@ -4077,6 +4083,30 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::{normalize_placed_desc, shape_of};
+
+    #[test]
+    fn compact_shapes_round_trip_all_normalized_fields_for_every_view_dimension() {
+        type Prior = (bool, [u32; 14], [u32; 14]);
+        assert!(size_of::<std::sync::OnceLock<super::Shape>>() < size_of::<std::sync::OnceLock<Prior>>());
+        let resource = std::array::from_fn(|i| 0xfedc_0000 | i as u32);
+        for unordered in [false, true] {
+            for dimension in (0..=12).chain([u32::MAX]) {
+                let mut desc = std::array::from_fn(|i| 0x1234_5678 ^ (i as u32 * 0x0101_0101));
+                desc[1] = dimension;
+                let (shape, address) = shape_of(unordered, &resource, &desc);
+                assert_eq!(shape.0, unordered);
+                let (saved_resource, saved_desc) = super::expand_shape(&shape, address);
+                assert_eq!(saved_resource, crate::resource::placed_desc_key(&resource));
+                assert_eq!(saved_desc, normalize_placed_desc(unordered, &desc));
+                desc[10] ^= u32::MAX;
+                desc[11] ^= u32::MAX;
+                let (same, moved) = shape_of(unordered, &resource, &desc);
+                assert_eq!(shape, same);
+                assert_ne!(address, moved);
+                assert_eq!(super::expand_shape(&shape, moved).1, normalize_placed_desc(unordered, &desc));
+            }
+        }
+    }
 
     #[test]
     fn shape_storage_reports_only_allocated_pages() {
