@@ -8,7 +8,7 @@ The priorities are lower resident memory, consistent frame times in busy scenes,
 
 > **Development build · 21 December 2026**
 >
-> The local Windows package passed a short gameplay check. The complete automated test suite still has failures. Long-session stability and a final repeated performance comparison remain open. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
+> The P0 build reached gameplay with Direct3D 12 validation enabled. All 18 original engine failures and all five original launcher failures passed. The [validation record](ROADMAP.md#validation-record) lists six additional environment-dependent results and their reruns. Long-session stability and a final repeated performance comparison remain open. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
 
 ## What changed
 
@@ -92,7 +92,9 @@ These choices belong to the local profile. Removing a key restores the runtime's
 
 | Check | Observation | Scope |
 |---|---|---|
-| Startup and rollback | Both `Start.cmd` and `Baza.cmd` reached the playing state, produced frames with HDR and RR active and exited with code 0. | Short local gameplay checks with independent data directories. |
+| P0 update | The Zen 5 build reached 3440 × 1440 gameplay with HDR and RR active. It closed normally after 21 seconds in the world. The Debug Layer recorded 0 errors and 4,864 warnings. DRED was enabled. | An isolated copy of the updated package ran through `Start.cmd`. The check covers startup and shutdown. |
+| Readback and settings | The eight previously failing pixel tests passed. The RR check covered five programs and five masks each. All ten translations have 492 matching keys. | Agility 1.620.2, local shader inputs and automated menu tests. |
+| Initial startup and rollback | Both `Start.cmd` and `Baza.cmd` reached the playing state, produced frames with HDR and RR active and exited with code 0. | Short local gameplay checks with independent data directories. |
 | Launcher | Self-test passed. Inventory identified `0.8.1 (znver5)`. | Signed compatibility data verified. The checks did not exercise every GUI action. |
 | Direct3D 12 | Two five-section validation runs after the barrier fixes recorded zero errors across 7,729 and 7,793 world presentations. Warnings remained. | Intermediate B14 build with direct and deferred translation respectively, Debug Layer and DRED enabled. |
 | Texture data | Direct and background detiling each matched the CPU reference for 648 subresources across 12 formats, including 400 packed mip tails. | RTX 5090 hardware tests. |
@@ -101,7 +103,7 @@ These choices belong to the local profile. Removing a key restores the runtime's
 
 ### Preliminary performance measurements
 
-The table shows two earlier comparisons used to choose the memory profile. **These are individual runs on intermediate builds.** The final package received a startup check only. No sustained FPS increase has been established.
+The table shows two comparisons used to choose the memory profile. **These are individual runs on intermediate builds.** The P0 gameplay check used the debug runtime and contributes no FPS, 1% low or RAM comparison. No sustained FPS increase has been established.
 
 | Run | Base FPS | 1% low FPS | p99 frame time | Private working set | Private commit |
 |---|---:|---:|---:|---:|---:|
@@ -119,7 +121,7 @@ Each run started from a separate copy of the same warm cache. The scripted camer
 - A first driver pipeline build can stall or skip draws even with a warm application cache. Heavy city and ray-tracing tasks still dominate some long frames.
 - Direct list translation can miss water and glass guides in time for reconstruction. Deferred translation improved guide availability in instrumented runs. Its performance and latency trade-offs still need measurement.
 - Higher DLSS input resolutions improved some fine details in captures. Sparse non-finite motion samples and temporal instability still require investigation. No final image-quality uplift has been established.
-- The full engine and launcher suites have open failures. See [P0 validation work](ROADMAP.md#p0-release-blockers) before distributing a release. AMD, Wine, Frame Generation and long-session stability remain unverified here.
+- The P0 gameplay log still contains D3D12 warnings 1356 (barrier-only command lists), 989 (feature queries) and 820 (clear values). See [P0 validation work](ROADMAP.md#p0-release-blockers) for the scope of the test reruns. AMD, Wine, live Frame Generation and long-session stability remain unverified here.
 
 ## Origin, authors and license
 

@@ -2,6 +2,25 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## 2026-12-21 · P0 regression fixes
+
+Compared with the [first LMBplus build](https://github.com/mmtszk/LMBplus/commit/1b1ea32d121f21eb1f6c17154b998898c9203209), the performance profile and shader translation policy are unchanged.
+
+### Runtime and settings
+
+- Bounded screenshot and diagnostic readbacks by the actual buffer size. The 32-bit image path accounts for the footprint offset and the last row's texels. The alias and HUD-less tests now use the same checked range and still compare pixel values.
+- Added the missing startup row for the existing frame generation camera modes. The menu exposes Projection, Synced (GPU) and Real (CPU). Changes apply on restart. The default remains Projection.
+- Completed the ambient lighting, particle lighting and volumetric quality strings in nine translations. Added camera labels and descriptions in all ten catalogues. Pinned the audit fixture to LF so the byte comparison survives a Windows checkout.
+
+### Test coverage
+
+- Made cancellation tests seed both refit owners when host refits are disabled. Kept native driver defaults and PSO identity checks intact.
+- Distinguished initial demand-zero page faults from repeated copies. The promoted buffer test now requires zero bytes copied on a repeated clean, fully covered range.
+- Simulated a live world for settings acknowledgements, including generated frame counts. Real request parsing, deduplication, delayed acknowledgement and timeout checks still run.
+- Serialized the two tests that publish to the same mismatch diagnostic. Added Windows executable discovery and a Windows Kits fallback to the structural shader tests.
+- Isolated launcher tests from the installed GPU, configured pagefile, running Steam client and unrelated test installations. Added a check for same-root contention and successful retry. The shipping launch mutex and real Steam client checks remain in place.
+- Added a restart test for all three camera values in both the legacy F10 store and the unified configuration. The [validation notes](ROADMAP.md#p0-release-blockers) distinguish automated checks from gameplay observations.
+
 ## 2026-12-21 · First LMBplus development build
 
 **Comparison point** · [LarpMoreBetter 0.8.1 fork baseline `68ca327`](https://github.com/mmtszk/LMBplus/commit/68ca327ccb66d313eae543ba9244524360506d09). The compatibility identifier remains 0.8.1. This entry describes the source delta and a private Windows package. It does not announce a public binary release.
@@ -37,7 +56,7 @@ This log covers changes maintained by LMBplus. Earlier releases, authors and the
 
 The tested profile combines existing `LARP_SHED_DXIL=1`, `LARP_KEEP_DRAWN_PIPELINES=1` and `LARP_INFLATE_CACHE_MB=384` with the new `bakes` policy. It keeps DLSS Balanced, raw Ray Reconstruction, Reflex Boost and HDR. Frame Generation, optional table pooling, compiler-worker collection, two-hit cache admission and deferred list translation remain disabled.
 
-The private package contains separate startup and rollback paths. The [README](README.md#validation-and-measured-results) distinguishes measured intermediate results from the final gameplay check. The [roadmap](ROADMAP.md) tracks remaining test failures, platform coverage and sustained performance verification.
+The private package contains separate startup and rollback paths. The [README](README.md#validation-and-measured-results) distinguishes measured intermediate results from the final gameplay check. The [roadmap](ROADMAP.md) tracks validation requirements, platform coverage and sustained performance verification.
 
 ### Compatibility boundaries
 
