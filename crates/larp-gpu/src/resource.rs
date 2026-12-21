@@ -648,9 +648,10 @@ fn twin_texture(
     }))
 }
 
-/// The typeless format of a format's family (itself if it has none).
-pub(crate) fn family(format: u32) -> u32 {
-    const FAMILIES: [(u32, u32); 22] = [
+// Zero marks formats without a typeless family. B8G8R8A8_UNORM and
+// B8G8R8X8_UNORM precede their typeless counterparts in the DXGI enum.
+const FAMILIES: [u8; 100] = {
+    const RANGES: [(u8, u8); 22] = [
         (1, 4),
         (5, 8),
         (9, 14),
@@ -674,14 +675,32 @@ pub(crate) fn family(format: u32) -> u32 {
         (94, 96),
         (97, 99),
     ];
-    match format {
-        87 => 90,
-        88 => 92,
-        f => FAMILIES
-            .iter()
-            .find(|&&(first, last)| (first..=last).contains(&f))
-            .map_or(f, |&(first, _)| first),
+    let mut families = [0; 100];
+    let mut i = 0;
+    while i < RANGES.len() {
+        let (first, last) = RANGES[i];
+        let mut f = first;
+        while f <= last {
+            families[f as usize] = first;
+            f += 1;
+        }
+        i += 1;
     }
+    families[87] = 90;
+    families[88] = 92;
+    families
+};
+
+/// The typeless format of a format's family (itself if it has none).
+pub(crate) fn family(format: u32) -> u32 {
+    match FAMILIES.get(format as usize) {
+        Some(&first) if first != 0 => u32::from(first),
+        _ => format,
+    }
+}
+
+pub(crate) const fn is_typeless_format(format: u32) -> bool {
+    format != 0 && (format as usize) < FAMILIES.len() && FAMILIES[format as usize] as u32 == format
 }
 
 /// sRGB formats and their linear twins.
@@ -3008,7 +3027,7 @@ fn resolve_host_clear(
     };
     let color = [cr, cg, cb, ca].map(f32::from_bits);
     let finite = color.iter().all(|c| c.is_finite());
-    if crate::barriers::is_typeless_format(resource_format) {
+    if is_typeless_format(resource_format) {
         let mut mapped = pc_format(clear_fmt);
         if desc_flags & TARGET_OR_UNORDERED != 0 {
             mapped = target_format(mapped);
@@ -5633,6 +5652,23 @@ mod placed_evict_tests {
 
 #[cfg(test)]
 mod resource_desc1_tests {
+    #[test]
+    fn family_and_typeless_agree_for_buffers_textures_and_unknown_formats() {
+        const ROOTS: [u32; 22] = [
+            1, 5, 9, 15, 19, 23, 27, 33, 39, 44, 48, 53, 60, 70, 73, 76, 79, 82, 90, 92, 94, 97,
+        ];
+        for f in (0..=255).chain([u32::MAX - 1, u32::MAX]) {
+            let expected = match f {
+                87 => 90,
+                88 => 92,
+                1..=25 | 27..=65 | 70..=84 | 90..=99 => *ROOTS.iter().rev().find(|&&r| r <= f).unwrap(),
+                _ => f,
+            };
+            assert_eq!(super::family(f), expected, "format {f}");
+            assert_eq!(super::is_typeless_format(f), ROOTS.contains(&f), "format {f}");
+        }
+    }
+
     use core::mem::{align_of, offset_of, size_of};
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_MIP_REGION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DESC1,

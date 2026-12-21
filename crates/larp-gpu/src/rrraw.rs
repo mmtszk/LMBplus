@@ -190,7 +190,7 @@ impl Bound {
             let view = self.format().0 as u32;
             let format = unsafe { copy.texture.GetDesc() }.Format.0 as u32;
             // A typed producer needs an explicit cast list even for its own format family.
-            let typeless = family(format) == format && family(format + 1) == format;
+            let typeless = crate::resource::is_typeless_format(format);
             if view != format && !copy.casts().contains(&view) && !(typeless && family(view) == format) {
                 return Err("raw reflection alias view format is incompatible with its producer");
             }

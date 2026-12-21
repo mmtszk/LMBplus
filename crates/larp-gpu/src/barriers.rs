@@ -96,6 +96,7 @@ use windows::core::Interface;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::host::HostList;
+use crate::resource::is_typeless_format;
 
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
@@ -3556,14 +3557,6 @@ pub(crate) fn clear_format(format: u32) -> Option<u32> {
         5 | 19 | 44 | 70 | 73 | 76 | 79 | 82 | 94 | 97 => None,
         _ => Some(format),
     }
-}
-
-/// True when raw `DXGI_FORMAT` `format` is any `DXGI_FORMAT_*_TYPELESS` value.
-pub(crate) const fn is_typeless_format(format: u32) -> bool {
-    matches!(
-        format,
-        1 | 5 | 9 | 15 | 19 | 23 | 27 | 33 | 39 | 44 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 90 | 92 | 94 | 97
-    )
 }
 
 /// Validates a concrete colour RTV `DXGI_FORMAT` coming from a title's

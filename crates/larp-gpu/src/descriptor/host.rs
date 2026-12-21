@@ -4258,7 +4258,6 @@ fn buffer_view_ok(
     width: u64,
     uav: bool,
 ) -> bool {
-    use crate::resource::family;
     let f = format.0 as u32;
     let element = if raw {
         // raw: R32 typeless, counted in dwords, starting on 16 bytes
@@ -4274,7 +4273,7 @@ fn buffer_view_ok(
         u64::from(stride)
     } else {
         // typed: a format with a size that is not typeless
-        let typeless = family(f) == f && family(f + 1) == f;
+        let typeless = crate::resource::is_typeless_format(f);
         match crate::resource::element(f) {
             Some((bytes, 1)) if f != 0 && !typeless && bytes > 0 => bytes,
             _ => return false,
@@ -4487,7 +4486,7 @@ fn refusal(format: DXGI_FORMAT, first: u64, count: u32, raw: bool, unit: u64, wi
         w::PAST_END
     } else if raw {
         w::RAW_REFUSED
-    } else if f != 0 && crate::resource::family(f) == f && crate::resource::family(f + 1) == f {
+    } else if crate::resource::is_typeless_format(f) {
         w::TYPELESS
     } else {
         w::REFUSED
@@ -5199,8 +5198,7 @@ fn fits(d: &D3D12_RESOURCE_DESC, mut format: Option<&mut DXGI_FORMAT>, unordered
         );
         return false;
     }
-    // Every family has more than one format, its typeless one first.
-    let typeless = family(own) == own && family(own + 1) == own;
+    let typeless = crate::resource::is_typeless_format(own);
     if let Some(format) = format.as_deref_mut()
         && unordered
         && let Some(&(_, linear)) = crate::resource::SRGB
