@@ -4241,6 +4241,19 @@ struct GuidePlan {
     textures: Vec<(ID3D12Resource, u32)>,
 }
 
+/// The title has already transitioned its G-buffer for shader reads in
+/// the lighting pass. That pass can still be recording on a different
+/// worker. Its submitted snapshot (e.g. COMMON or RENDER_TARGET) is not
+/// the predecessor of this dispatch. Do not bracket that earlier state.
+/// Keep explicit discards and transitions ordered in the current list.
+fn guide_entry_layout(current: Option<u32>, ordered: Option<u32>, private_guide: bool) -> Option<u32> {
+    if private_guide {
+        ordered.or_else(|| current.filter(|&v| v == crate::barriers::LAYOUT_UNDEFINED))
+    } else {
+        current
+    }
+}
+
 fn plan_rr_guides(list: &crate::host::HostList, targets: [This; 3]) -> Result<GuidePlan, GuideUndefined> {
     crate::gbuffer::guides_planned();
     let copies = targets.map(|target| {
@@ -4249,7 +4262,9 @@ fn plan_rr_guides(list: &crate::host::HostList, targets: [This; 3]) -> Result<Gu
         }
         let placed_alias = crate::resource::alias_of(target).is_some();
         let copy = crate::resource::host_copy(target)?;
-        let layout = list.guide_layout_of_now(&copy, 0);
+        let current = list.guide_layout_of_now(&copy, 0);
+        let private = !placed_alias && !copy.pooled() && crate::gbuffer::guide_slot(target as usize).is_some();
+        let layout = guide_entry_layout(current, list.ordered_layout0(&copy, None), private);
         Some((copy, placed_alias, layout))
     });
     let keys = copies
@@ -5293,6 +5308,19 @@ mod rr_tests {
             hand_off_sr(&mut feature, &mut draining, 100 + SR_DRAIN_MOST_DISPATCHES),
             SrHandoff::Clear(None)
         ));
+    }
+
+    #[test]
+    fn a_private_guide_uses_only_a_proven_predecessor_for_its_read_barriers() {
+        let undefined = crate::barriers::LAYOUT_UNDEFINED;
+        for stale in [0, 1, 2, 3, 6] {
+            assert_eq!(guide_entry_layout(Some(stale), None, true), None);
+            assert_eq!(guide_entry_layout(Some(stale), None, false), Some(stale));
+            assert_eq!(guide_entry_layout(Some(stale), Some(2), true), Some(2));
+            assert_eq!(guide_entry_layout(Some(stale), Some(undefined), true), Some(undefined));
+        }
+        assert_eq!(guide_entry_layout(Some(undefined), None, true), Some(undefined));
+        assert_eq!(guide_entry_layout(Some(undefined), Some(1), true), Some(1));
     }
 
     #[test]
