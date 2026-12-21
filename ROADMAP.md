@@ -16,7 +16,7 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 
 ### Next tasks in priority order
 
-- [ ] **P0 - Check the lower 1% lows under controlled load.** Repeat the street and green sections on an otherwise idle desktop. Match gameplay requests for `52612…8f76` and `d20e0…32ef` across both variants. Trace CPU scheduling and GPU queues if the difference persists.
+- [ ] **P0 - Trace the remaining 1% low difference.** After the [idle desktop repeat](#idle-desktop-repeat), capture CPU scheduling and GPU queues on the street and night sections. Match gameplay requests for `52612…8f76` and `d20e0…32ef` within each pair before attributing the difference to residency.
 - [ ] **P0 - Complete release validation.** Check live F10 and frame generation transitions, compare aligned RT captures and investigate D3D12 warning IDs 820, 989 and 1356. Track sustained sessions separately in [deferred checks](#deferred-checks).
 - [ ] **P1 - Trace the remaining mesh omissions.** Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
 - [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
@@ -103,6 +103,21 @@ The same Zen 5 executable ran one five-scene lap per trial in A1, B1, B2, A2 ord
 **Gameplay coverage.** The draw history recorded `06ba6…0679` in A1 and B1. A1 omitted two mesh commands in one frame for this key and B1 omitted zero. Only A1 requested `d20e0…32ef`, without omissions. None requested `52612…8f76`. B2 and A2 requested none of the three. An unused key provides no evidence of prevented omissions.
 
 **Preliminary timing.** Mean 1% low fell from 41.23 to 39.99 FPS. Neither B run recorded pipeline waits or omissions in its slowest 1% of frames. Other desktop activity was possible and one-second system samples cannot resolve brief contention. Scene content varied. These runs establish neither an FPS gain nor the cause of the lower 1% lows. Keep the three entries pending a matched follow-up.
+
+### Idle desktop repeat
+
+The same A1, B1, B2, A2 sequence used fresh copies of the original application cache. All four runs held foreground focus and display state, with 15,770 measured frames and no gaps. Estimated CPU use outside the game fell from about 4.3% to 2.8% of system capacity.
+
+| Metric | A1 | B1 | B2 | A2 |
+|---|---:|---:|---:|---:|
+| 1% low (FPS) | 41.23 | 40.46 | 40.32 | 41.07 |
+| Mean FPS | 54.48 | 54.51 | 54.72 | 54.52 |
+| Frame time p99 (ms) | 23.27 | 23.72 | 23.35 | 23.48 |
+| Worst frame (ms) | 27.94 | 27.49 | 29.11 | 26.55 |
+
+The 1% low deficit in B narrowed from 1.24 FPS to 0.77 FPS (1.86%, calculated before rounding). It persisted in both orders. None of the slowest 40 frames in each run recorded pending pipelines, additional pipeline wait or direct omissions. Only B1 and A2 requested `d20e0…32ef`, in separate pairs. The other two keys went unused.
+
+The street and night sections had lower 1% lows in both B runs. The green section changed direction between pairs. Restricting the comparison to matching camera steps reduced the gap to 0.16–0.53 FPS depending on how repeated steps were counted. This subset can exclude stalls that skip steps. Keep the full runs as the primary result. The cause remains open.
 
 ### Display wake and frame pacing
 
