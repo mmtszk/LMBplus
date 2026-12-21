@@ -367,6 +367,21 @@ impl Controller {
         self.poll_present_with_probe(path, present_seq, now, LiveProbe::now());
     }
 
+    // Simulate a running world that applies the requested FG count on the
+    // next present. Other tests may create a real device with no game loop.
+    #[cfg(test)]
+    fn poll_test_world(&mut self, path: &Path, present_seq: u64, now: Instant) {
+        let probe = LiveProbe {
+            live_gpu: true,
+            world_live: true,
+            dlss_live: false,
+            evaluated_count: 0,
+            fg_generated: crate::dlssfg::asked_count(),
+            ..LiveProbe::now()
+        };
+        self.poll_present_with_probe(path, present_seq, now, probe);
+    }
+
     fn poll_present_with_probe(&mut self, path: &Path, present_seq: u64, now: Instant, probe: LiveProbe) {
         if self.unwritten_ack.is_some() {
             if self
@@ -1520,7 +1535,7 @@ mod tests {
 
         // Present 10: reads request, applies immediately, schedules ACK for present 12.
         // APPLIED_SEQ does NOT advance until settled/ACKed (P1-6).
-        ctrl.poll_present_at(&req_path, 10, t0);
+        ctrl.poll_test_world(&req_path, 10, t0);
         assert_eq!(dlss::rr_mask_mode(), RrMaskMode::Off);
         assert!(!rrhit::hit_distance_enabled());
         assert_eq!(rrdecode::hit_filter(), HitFilter::Nearest);
@@ -1531,11 +1546,11 @@ mod tests {
         // Present 11: still waiting (only 1 present elapsed); simulate DLSS reset running.
         let before_resets = dlss::reset_count();
         dlss::note_fsr_reset(dlss::reset_req_gen());
-        ctrl.poll_present_at(&req_path, 11, t0 + Duration::from_millis(5));
+        ctrl.poll_test_world(&req_path, 11, t0 + Duration::from_millis(5));
         assert!(!ack_path.exists(), "ACK must not fire after only 1 present");
 
         // Present 12: 2 presents elapsed -> atomic ACK written and APPLIED_SEQ updated!
-        ctrl.poll_present_at(&req_path, 12, t0 + Duration::from_millis(10));
+        ctrl.poll_test_world(&req_path, 12, t0 + Duration::from_millis(10));
         assert_eq!(current_seq(), 1);
         assert!(ack_path.exists(), "ACK should exist after 2 presents");
         let ack_text = std::fs::read_to_string(&ack_path).unwrap();
@@ -1552,8 +1567,8 @@ mod tests {
 
         // Same seq=1 after poll interval is deduplicated (no state overwrite, no re-ACK).
         std::fs::remove_file(&ack_path).unwrap();
-        ctrl.poll_present_at(&req_path, 20, t0 + Duration::from_millis(100));
-        ctrl.poll_present_at(&req_path, 22, t0 + Duration::from_millis(120));
+        ctrl.poll_test_world(&req_path, 20, t0 + Duration::from_millis(100));
+        ctrl.poll_test_world(&req_path, 22, t0 + Duration::from_millis(120));
         assert!(!ack_path.exists(), "duplicate seq must be ignored");
 
         // Toggle back to true / bilateral3 / nvidia / bias on seq=2, obeying 50ms throttle.
@@ -1562,14 +1577,14 @@ mod tests {
             r#"{"seq": 2, "arm": "L2_restore", "rr_mask": "bias", "rr_hit_distance": true, "rr_hit_filter": "bilateral3", "texture_bias": "nvidia", "fg": "off"}"#,
         )
         .unwrap();
-        ctrl.poll_present_at(&req_path, 25, t0 + Duration::from_millis(130));
+        ctrl.poll_test_world(&req_path, 25, t0 + Duration::from_millis(130));
         assert_eq!(current_seq(), 1);
-        ctrl.poll_present_at(&req_path, 30, t0 + Duration::from_millis(160));
+        ctrl.poll_test_world(&req_path, 30, t0 + Duration::from_millis(160));
         assert_eq!(dlss::rr_mask_mode(), RrMaskMode::Bias);
         assert!(rrhit::hit_distance_enabled());
         assert_eq!(rrdecode::hit_filter(), HitFilter::Bilateral3);
         assert_eq!(sampler::effective_bias_state(), (-1.0, true));
-        ctrl.poll_present_at(&req_path, 32, t0 + Duration::from_millis(170));
+        ctrl.poll_test_world(&req_path, 32, t0 + Duration::from_millis(170));
         assert_eq!(current_seq(), 2);
         let ack2 = std::fs::read_to_string(&ack_path).unwrap();
         assert!(ack2.contains("\"seq\": 2"), "{ack2}");
@@ -1583,7 +1598,7 @@ mod tests {
             r#"{"seq": 3, "arm": "L3_bad", "rr_hit_filter": "bogus_filter"}"#,
         )
         .unwrap();
-        ctrl.poll_present_at(&req_path, 40, t0 + Duration::from_millis(250));
+        ctrl.poll_test_world(&req_path, 40, t0 + Duration::from_millis(250));
         let err_ack = std::fs::read_to_string(&ack_path).unwrap();
         assert!(err_ack.contains("\"seq\": 3"), "{err_ack}");
         assert!(err_ack.contains("\"arm\": \"L3_bad\""), "{err_ack}");
@@ -1730,7 +1745,7 @@ mod tests {
             std::fs::write(&req_path, body).unwrap();
             let dt = Duration::from_millis((i as u64 + 1) * 100);
             let p_base = (i as u64 + 1) * 10;
-            ctrl.poll_present_at(&req_path, p_base, t0 + dt);
+            ctrl.poll_test_world(&req_path, p_base, t0 + dt);
             assert!(
                 (dlss::asked_scale_for_upscaler(dlss::DLSS_RR) - expected).abs() < 1e-4,
                 "seq={seq} must clear ASKED_RR_SCALE so DLSS_RR follows {expected}"
@@ -1739,7 +1754,7 @@ mod tests {
                 (dlss::current_render_scale() - expected).abs() < 1e-4,
                 "seq={seq} current_render_scale must equal {expected}"
             );
-            ctrl.poll_present_at(&req_path, p_base + MIN_SETTLE_PRESENTS, t0 + dt + Duration::from_millis(10));
+            ctrl.poll_test_world(&req_path, p_base + MIN_SETTLE_PRESENTS, t0 + dt + Duration::from_millis(10));
             let ack = std::fs::read_to_string(&ack_path).unwrap();
             assert!(ack.contains("\"ok\": true"), "{ack}");
             assert!(

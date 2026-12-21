@@ -1616,6 +1616,12 @@ mod tests {
             insert(entry(at, size, Some(gate), None));
             let made = counters().promoted_copies;
             touch_b(at + offset);
+            // The first read of a demand-zero page can itself show up in
+            // GetWriteWatch. Fault in the source before measuring steady-state
+            // copies, keeping the real promotion and subsequent write checks.
+            for pos in (0..size).step_by(4096) {
+                touch_a(at + pos);
+            }
             assert!(SPAN_TABLE.demoted(gate));
             for (from, len) in [(at + 0x100, 0), (at, size), (at + offset, size - offset)] {
                 let copy = crate::shadow::find(from, len).expect("a copy of the promoted range");
@@ -1623,6 +1629,9 @@ mod tests {
                 let asked = if len == 0 { at + size - from } else { len };
                 copy.update(from as usize, asked as usize);
                 let again = copy.update(from as usize, asked as usize) as u64;
+                if from == at {
+                    assert_eq!(again, 0, "a fully covered clean range must not be recopied");
+                }
                 assert!(again < page, "size {size:#x}: an unwritten ask at +{:#x} copied {again} bytes again", from - at);
                 touch_b(at + size - 0x10);
                 let written = copy.update(from as usize, asked as usize) as u64;
@@ -1630,6 +1639,9 @@ mod tests {
                 let exact = [(from as usize, (from + asked) as usize)];
                 copy.take_exact(&exact);
                 let (_, again, _) = copy.take_exact(&exact);
+                if from == at {
+                    assert_eq!(again, 0, "a fully covered clean exact range must not be recopied");
+                }
                 assert!((again as u64) < page, "size {size:#x}: an unwritten exact range at +{:#x} copied {again} bytes again", from - at);
                 touch_b(at + size - 0x10);
                 let (_, written, _) = copy.take_exact(&exact);
