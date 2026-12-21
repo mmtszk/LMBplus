@@ -227,33 +227,8 @@ const _: () = assert!(size_of::<MipOut>() == 0x70);
 const _: () = assert!(size_of::<PlaneOut>() == 0x6c8);
 const _: () = assert!(size_of::<LayoutOut>() == 0x1b40);
 
-/// The mode a tail mip is reported in: the 256-byte one of its kind (3 for
-/// the render kind, which GFX10 lacks), the depth mode itself.
-fn tail_swizzle(swizzle: Swizzle) -> u32 {
-    match swizzle.0 {
-        2 | 6 | 10 | 18 | 22 | 26 => Swizzle::SW_256B_D.0,
-        23 | 27 => 3,
-        24 => swizzle.0,
-        _ => Swizzle::SW_256B_S.0,
-    }
-}
-
-fn packed_offset(l: &Layout, i: usize) -> u64 {
-    let tail = match l.mips.get(l.first_tail_mip as usize) {
-        Some(_) => {
-            let depth = l.desc.depth.max(1).div_ceil(1 << l.first_tail_mip);
-            l.alignment * u64::from(depth.div_ceil(l.block[2]))
-        }
-        None => 0,
-    };
-    let bpe = u64::from(l.desc.element_bytes);
-    let smaller: u64 = l.mips[i + 1..l.first_tail_mip as usize]
-        .iter()
-        .map(|m| u64::from(m.pitch) * u64::from(m.rows) * bpe * u64::from(m.depth_pitch))
-        .sum();
-    tail + smaller
-}
-
+/// Guest mip metadata keeps the resource swizzle even for tail sublevels
+/// aligned to 256 bytes. XY uses 11 bits per coordinate.
 fn mip_out(desc: &ResourceDesc, l: &Layout, i: usize) -> MipOut {
     let m = &l.mips[i];
     let bpe = u64::from(l.desc.element_bytes);
@@ -269,30 +244,27 @@ fn mip_out(desc: &ResourceDesc, l: &Layout, i: usize) -> MipOut {
         depth_or_array: if three_d { m.depth } else { array },
         samples: l.desc.samples,
         slice_depth: l.block[2],
+        swizzle: l.desc.swizzle.0,
         ..MipOut::default()
     };
     let slice = u64::from(m.pitch) * u64::from(m.rows) * bpe;
     let depth = u64::from(if three_d { m.depth_pitch } else { 1 });
     match m.tail {
         None => {
-            out.offset = if l.thick {
-                packed_offset(l, i)
-            } else {
-                m.offset
-            };
+            // For a volume this is the offset within one slab. The size
+            // below still includes every padded depth slice.
+            out.offset = m.offset;
             out.slice_size = slice * u64::from(l.desc.samples);
             out.size = out.slice_size * depth;
             out.alignment = l.alignment as u32;
-            out.swizzle = l.desc.swizzle.0;
         }
         Some(t) => {
             out.in_tail = 1;
             out.alignment = 256;
-            out.swizzle = tail_swizzle(l.desc.swizzle);
+            out.tail_position = t.x | t.y << 11;
             if l.thick {
                 // A 3D tail mip is placed by position, not by offset.
                 out.slice_size = l.alignment / u64::from(l.block[2]);
-                out.tail_position = t.x | t.y << 11;
             } else {
                 out.offset = u64::from(t.offset);
                 out.slice_size = slice;
@@ -659,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn thick_mips_are_reported_packed_like_addrlib() {
+    fn volume_offsets_are_relative_to_a_slab_while_sizes_span_all_slices() {
         let desc = volume(128, 128, 64);
         let texture = texture(&desc).unwrap();
         let l = &texture.planes[0].layout;
@@ -669,7 +641,7 @@ mod tests {
         let placed: Vec<(u64, u64)> = mips[..3].iter().map(|m| (m.offset, m.size)).collect();
         assert_eq!(
             placed,
-            [(0xa0000, 0x400000), (0x20000, 0x80000), (0x10000, 0x10000)]
+            [(0x60000, 0x400000), (0x20000, 0x80000), (0x10000, 0x10000)]
         );
         assert_eq!(l.mips[0].offset, 0x60000);
     }
@@ -690,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn thick_tail_reserves_its_rounded_up_depth() {
+    fn volume_offsets_do_not_accumulate_extra_depth_blocks_for_odd_sizes() {
         let desc = volume(64, 64, 65);
         let texture = texture(&desc).unwrap();
         let l = &texture.planes[0].layout;
@@ -700,7 +672,40 @@ mod tests {
             .map(|i| mip_out(&desc, l, i))
             .map(|m| (m.offset, m.size))
             .collect();
-        assert_eq!(placed, [(0x50000, 0x140000), (0x20000, 0x30000)]);
+        assert_eq!(placed, [(0x20000, 0x140000), (0x10000, 0x30000)]);
+    }
+
+    #[test]
+    fn volume_mip_tail_keeps_swizzle_and_position_for_partial_chains() {
+        for count in [0, 3, 4, 7] {
+            let mut desc = volume(64, 64, 64);
+            desc.mips = count;
+            let texture = texture(&desc).unwrap();
+            let l = &texture.planes[0].layout;
+            assert_eq!(mip_out(&desc, l, 0).offset, 0x20000);
+            let first = mip_out(&desc, l, 2);
+            assert_eq!(
+                (first.in_tail, first.offset, first.tail_position),
+                (1, 0, 16)
+            );
+            assert_eq!((first.swizzle, first.alignment), (9, 256));
+        }
+    }
+
+    #[test]
+    fn array_tail_has_both_a_byte_offset_and_packed_xy_position() {
+        let mut desc = volume(256, 256, 6);
+        desc.dimension = 3;
+        desc.layout = SWIZZLED | Swizzle::SW_64KB_D.0;
+        let texture = texture(&desc).unwrap();
+        let l = &texture.planes[0].layout;
+        let first = mip_out(&desc, l, 2);
+        assert_eq!(
+            (first.in_tail, first.swizzle, first.alignment),
+            (1, 10, 256)
+        );
+        assert_eq!((first.offset, first.tail_position), (0x8000, 64));
+        assert_eq!(mip_out(&desc, l, 3).tail_position, 64 << 11);
     }
 
     #[test]
