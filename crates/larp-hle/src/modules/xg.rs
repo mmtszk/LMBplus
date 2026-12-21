@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use larp_formats::texture::{Dimension, Error, Layout, Swizzle, Texture, TextureDesc};
 
-use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 #[cfg(feature = "diagnostics")]
 use super::query_counts::{Query, count};
+use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
@@ -44,26 +44,33 @@ const _: () = assert!(size_of::<ResourceDesc>() == 0x38);
 
 const SWIZZLED: u32 = 0x100;
 const ROW_MAJOR: u32 = 1;
+const UNDEFINED_64KB: u32 = 2;
+const PREFER_SMALL_FOOTPRINT: u32 = 2;
 const ALLOW_RENDER_TARGET: u32 = 1;
 const ALLOW_DEPTH_STENCIL: u32 = 2;
 const TEXTURE_1D: u32 = 2;
+const TEXTURE_2D: u32 = 3;
 const TEXTURE_3D: u32 = 4;
 
-/// The mode the console's library picks for a description: linear for 1D,
-/// the XOR render and depth modes for targets, else 4 KiB standard
-/// (`.ttpf` textures without a mode of their own use it).
-///
-/// shortcut: the rule of the library's older optimal-mode function (any
-/// size, 2D, 3D and cubes alike); `XGSuggestSwizzleMode` itself is newer
-/// than every copy we could check. Revisit if streamed textures come out
-/// scrambled.
-fn suggested(desc: &ResourceDesc) -> Swizzle {
+/// Guest layout policy only. The undefined 64 KiB layout is a constraint,
+/// unlike layout zero where ordinary streamed textures use 4 KiB standard.
+fn suggested(desc: &ResourceDesc, preference: u32) -> Swizzle {
     if desc.dimension == TEXTURE_1D {
         Swizzle::LINEAR
     } else if desc.flags & ALLOW_DEPTH_STENCIL != 0 {
         Swizzle::SW_64KB_Z_X
+    } else if desc.dimension == TEXTURE_2D && desc.samples == 1 && desc.layout == UNDEFINED_64KB {
+        Swizzle::SW_64KB_D
     } else if desc.flags & ALLOW_RENDER_TARGET != 0 {
-        Swizzle::SW_64KB_R_X
+        if desc.dimension == TEXTURE_2D
+            && desc.samples == 1
+            && desc.layout == 0
+            && preference == PREFER_SMALL_FOOTPRINT
+        {
+            Swizzle::SW_4KB_S
+        } else {
+            Swizzle::SW_64KB_R_X
+        }
     } else {
         Swizzle::SW_4KB_S
     }
@@ -73,17 +80,20 @@ fn suggested(desc: &ResourceDesc) -> Swizzle {
 /// result in the description's layout field.
 pub extern "system" fn XGSuggestSwizzleMode(
     desc: *const ResourceDesc,
-    _flags: u32,
+    flags: u32,
     out: *mut u32,
 ) -> HRESULT {
     // SAFETY: the title passes a description and room for the layout
     // (either may be null).
     let desc = unsafe { desc.as_ref() };
     #[cfg(feature = "diagnostics")]
-    count(Query::Suggest(_flags, desc.map(|d| (d.dimension, d.layout, d.flags))));
+    count(Query::Suggest(
+        flags,
+        desc.map(|d| (d.dimension, d.layout, d.flags)),
+    ));
     match (desc, unsafe { out.as_mut() }) {
         (Some(desc), Some(out)) => {
-            *out = SWIZZLED | suggested(desc).0;
+            *out = SWIZZLED | suggested(desc, flags).0;
             S_OK
         }
         _ => E_INVALIDARG,
@@ -145,12 +155,19 @@ pub extern "system" fn XGCreateTextureComputer(
 fn texture(desc: &ResourceDesc) -> Option<Texture> {
     let dimension = match desc.dimension {
         TEXTURE_1D => Dimension::Tex1d,
-        3 => Dimension::Tex2d,
+        TEXTURE_2D => Dimension::Tex2d,
         TEXTURE_3D => Dimension::Tex3d,
         _ => return None,
     };
     let swizzle = match desc.layout {
-        0 => suggested(desc),
+        0 => suggested(desc, 0),
+        UNDEFINED_64KB
+            if desc.dimension == TEXTURE_2D
+                && desc.samples == 1
+                && desc.flags & ALLOW_DEPTH_STENCIL == 0 =>
+        {
+            Swizzle::SW_64KB_D
+        }
         ROW_MAJOR => Swizzle::LINEAR,
         l if l & !0xff == SWIZZLED => Swizzle(l & 0xff),
         _ => return None,
@@ -628,6 +645,59 @@ mod tests {
             layout: SWIZZLED | 9,
             flags: 0,
         }
+    }
+
+    #[test]
+    fn constrained_2d_layout_agrees_with_explicit_mode_and_preserves_choices() {
+        let mut desc = volume(256, 512, 6);
+        desc.dimension = TEXTURE_2D;
+        desc.format = 77;
+        desc.layout = UNDEFINED_64KB;
+        for flags in [0, 4] {
+            desc.flags = flags;
+            for preference in 0..=2 {
+                let mut mode = 0;
+                assert_eq!(XGSuggestSwizzleMode(&desc, preference, &mut mode), S_OK);
+                assert_eq!(mode, 0x10a);
+            }
+            let constrained = texture(&desc).unwrap();
+            let explicit = texture(&ResourceDesc {
+                layout: 0x10a,
+                ..desc
+            })
+            .unwrap();
+            assert_eq!(constrained.size, explicit.size);
+            assert_eq!(
+                constrained.planes[0].layout.desc.swizzle,
+                Swizzle::SW_64KB_D
+            );
+        }
+        desc.layout = 0;
+        assert_eq!(suggested(&desc, 0), Swizzle::SW_4KB_S);
+        desc.layout = 0x109;
+        let explicit = texture(&desc).unwrap();
+        assert_eq!(explicit.planes[0].layout.desc.swizzle, Swizzle::SW_64KB_S);
+    }
+
+    #[test]
+    fn reserved_layout_does_not_override_depth_volume_or_msaa() {
+        let mut desc = volume(64, 64, 64);
+        desc.layout = UNDEFINED_64KB;
+        assert!(texture(&desc).is_none());
+        desc.dimension = TEXTURE_2D;
+        desc.depth_or_array = 1;
+        desc.samples = 4;
+        assert!(texture(&desc).is_none());
+        desc.samples = 1;
+        desc.flags = ALLOW_DEPTH_STENCIL;
+        assert_eq!(suggested(&desc, 2), Swizzle::SW_64KB_Z_X);
+        assert!(texture(&desc).is_none());
+        desc.flags = ALLOW_RENDER_TARGET;
+        assert_eq!(suggested(&desc, 0), Swizzle::SW_64KB_D);
+        desc.layout = 0;
+        assert_eq!(suggested(&desc, 0), Swizzle::SW_64KB_R_X);
+        assert_eq!(suggested(&desc, 1), Swizzle::SW_64KB_R_X);
+        assert_eq!(suggested(&desc, 2), Swizzle::SW_4KB_S);
     }
 
     #[test]
