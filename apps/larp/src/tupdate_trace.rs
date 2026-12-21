@@ -46,6 +46,7 @@ static REPORT_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
 static EXITED: AtomicBool = AtomicBool::new(false);
 static RING: AtomicUsize = AtomicUsize::new(0);
 static MAIN_TIMELINE: AtomicBool = AtomicBool::new(false);
+static INCLUDE_SIGNALS: AtomicBool = AtomicBool::new(false);
 static MIN_TICKS: AtomicU64 = AtomicU64::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -208,6 +209,7 @@ impl Shard {
     fn trace(&self, start: u64, end: u64, subject: usize, key: u32, detail: u32, ticks: u64) {
         let keep = if MAIN_TIMELINE.load(Relaxed) {
             main_span(key, self.tid.load(Relaxed), MAIN_TID.load(Relaxed))
+                || (completion_signal(key) && INCLUDE_SIGNALS.load(Relaxed))
         } else {
             retains(key, end.saturating_sub(start), self.min_ticks.load(Relaxed))
         };
@@ -251,6 +253,10 @@ fn shard() -> Option<&'static Shard> {
                 let main = MAIN_TID.load(Relaxed);
                 if !MAIN_TIMELINE.load(Relaxed) || main == 0 || tid == main {
                     shard.claim(RING.load(Relaxed), MIN_TICKS.load(Relaxed));
+                } else if INCLUDE_SIGNALS.load(Relaxed) {
+                    // SetEvent sites are infrequent compared with worker
+                    // wakes and pushes. Bound their per-thread storage.
+                    shard.claim(RING.load(Relaxed).min(32_768), MIN_TICKS.load(Relaxed));
                 }
                 shard.tid.store(tid, Release);
             }
@@ -313,6 +319,12 @@ fn retains(key: u32, ticks: u64, min_ticks: u64) -> bool {
 // The cumulative profile above still accounts for every call on every thread.
 fn main_span(key: u32, tid: u32, main: u32) -> bool {
     key & (WAIT | PHASE) != 0 && main != 0 && tid == main
+}
+
+// Keep only actual completion notifications. Neither of the synthetic
+// queue events represents a SetEvent on a handle the main thread waits for.
+fn completion_signal(key: u32) -> bool {
+    key & EVENT_KIND == SIGNAL && !matches!(key & !KEY_FLAGS, PUSH_JOB | WAKE_WORKERS)
 }
 
 fn ring_len(value: Option<&str>) -> usize {
@@ -889,10 +901,13 @@ pub(crate) fn install(hash: &str, base: usize, size: usize, trace_path: PathBuf)
     SIZE.store(size, Relaxed);
     let ring = ring_len(std::env::var("LARP_TUPDATE_RING").ok().as_deref());
     let min_ticks = calibrated_ticks(min_us(std::env::var("LARP_TUPDATE_MIN_US").ok().as_deref()));
-    let timeline = std::env::var_os("LARP_TUPDATE_RING_MAIN").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let mode = std::env::var("LARP_TUPDATE_RING_MAIN");
+    let signals = mode.as_deref() == Ok("signals");
+    let timeline = signals || mode.as_deref() == Ok("1");
+    INCLUDE_SIGNALS.store(signals, Relaxed);
     MAIN_TIMELINE.store(timeline, Relaxed);
     if timeline {
-        tracing::info!(ring, "T_update timeline: main thread phases and waits only");
+        tracing::info!(ring, signals, "T_update timeline: main thread phases and waits");
     }
     RING.store(ring, Relaxed);
     MIN_TICKS.store(min_ticks, Relaxed);
@@ -1587,6 +1602,17 @@ mod tests {
             .find(|(found, _)| *found == key)
             .map(|(_, totals)| (totals.ticks, totals.calls))
             .unwrap()
+    }
+
+    #[test]
+    fn completion_timeline_excludes_queue_pushes_and_wakes() {
+        for rva in [0x4e53aac, 0x1f6587d, 0x3921c1c, 0x21c3b7d] {
+            assert!(completion_signal(SIGNAL | rva));
+            assert!(!completion_signal(WAIT | rva));
+        }
+        for key in [SIGNAL | PUSH_JOB, SIGNAL | WAKE_WORKERS, DISPATCH, PHASE, 123] {
+            assert!(!completion_signal(key));
+        }
     }
 
     #[test]
