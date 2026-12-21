@@ -1162,7 +1162,8 @@ mod tests {
         {
             let f = fs::File::create(&zip_path)?;
             let mut zw = zip::ZipWriter::new(f);
-            let opts = zip::write::SimpleFileOptions::default();
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
             zw.start_file("saves/0009000000000001/slot0.sav", opts)?;
             zw.write_all(b"zip-save-data")?;
             zw.start_file("lmb.toml", opts)?;

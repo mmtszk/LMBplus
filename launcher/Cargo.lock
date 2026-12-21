@@ -400,7 +400,6 @@ version = "0.8.1"
 dependencies = [
  "anyhow",
  "crc32fast",
- "flate2",
  "fs2",
  "image",
  "larp-settings",

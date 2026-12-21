@@ -17,7 +17,6 @@ image={version="0.25",default-features=false,features=["png","jpeg"]}
 crc32fast="1"
 tempfile="3"
 zip={version="4",default-features=false,features=["deflate-flate2-zlib-rs"]}
-flate2={version="1",default-features=false,features=["zlib-rs"]}
 regex="1"
 time={version="0.3",features=["formatting"]}
 percent-encoding="2"
