@@ -213,6 +213,68 @@ impl TranslationKind {
 
 static DXIL_RELOAD_FAILURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+// Only successful, on-demand reads after shedding. The verification pass
+// before eviction must not inflate reuse or latency numbers.
+mod reloads {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    #[derive(Default)]
+    struct Stats {
+        count: AtomicU64,
+        bytes: AtomicU64,
+        total_ns: AtomicU64,
+        max_ns: AtomicU64,
+        over_ms: AtomicU64,
+    }
+
+    impl Stats {
+        fn record(&self, len: usize, ns: u64) {
+            self.count.fetch_add(1, Relaxed);
+            self.bytes.fetch_add(len as u64, Relaxed);
+            self.total_ns.fetch_add(ns, Relaxed);
+            self.max_ns.fetch_max(ns, Relaxed);
+            if ns >= 1_000_000 {
+                self.over_ms.fetch_add(1, Relaxed);
+            }
+        }
+    }
+
+    static READS: std::sync::LazyLock<Stats> = std::sync::LazyLock::new(Stats::default);
+
+    pub(super) fn record(len: usize, elapsed: std::time::Duration) {
+        READS.record(len, elapsed.as_nanos() as u64);
+    }
+
+    pub(crate) fn report() {
+        if crate::cardzones::times() {
+            tracing::info!(
+                reads = READS.count.load(Relaxed),
+                bytes = READS.bytes.load(Relaxed),
+                total_us = READS.total_ns.load(Relaxed) / 1000,
+                max_us = READS.max_ns.load(Relaxed) / 1000,
+                at_least_ms = READS.over_ms.load(Relaxed),
+                failures = super::DXIL_RELOAD_FAILURES.load(Relaxed),
+                primary_resident = super::kept()[3],
+                "pipelines: on-demand DXIL reloads"
+            );
+        }
+    }
+
+    #[test]
+    fn reload_counts_distinguish_slow_reads_from_total_time() {
+        let s = Stats::default();
+        s.record(123, 1_000_000);
+        s.record(321, 999_999);
+        assert_eq!(s.count.load(Relaxed), 2);
+        assert_eq!(s.bytes.load(Relaxed), 444);
+        assert_eq!(s.total_ns.load(Relaxed), 1_999_999);
+        assert_eq!(s.max_ns.load(Relaxed), 1_000_000);
+        assert_eq!(s.over_ms.load(Relaxed), 1);
+    }
+}
+
+pub(crate) use reloads::report as report_dxil_reloads;
+
 // A weak reference to Arc<[u8]> would keep its inline byte allocation
 // alive. Index a small owner instead so its last strong reference drops the
 // payload independently of the table and any outstanding driver leases.
@@ -355,7 +417,11 @@ impl Dxil {
         if let Some(bytes) = &*state {
             return Some(bytes.bytes().clone());
         }
+        let start = crate::cardzones::times().then(std::time::Instant::now);
         if let Some(bytes) = self.verified_reload() {
+            if let Some(start) = start {
+                reloads::record(bytes.len(), start.elapsed());
+            }
             return Some(bytes);
         }
         // A failed lookup can be a delete, a torn file, or a different record
