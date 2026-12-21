@@ -136,6 +136,30 @@ fn a_change_is_applied_kept_in_the_files_and_read_back_at_the_next_start() {
 }
 
 #[test]
+fn fg_camera_round_trips_f10_and_restart_in_both_stores() {
+    use super::super::lmb_config::{LmbDocument, StartupEnv, build_startup_plan};
+
+    let path = scratch("fg-camera").join("settings.ini");
+    let id = SettingId::FgCamera;
+    let mut doc = LmbDocument::from_file_text("");
+    for (index, token) in [(1, "synced"), (2, "real"), (0, "projection")] {
+        assert_eq!(change(&mut fresh(path.clone()), id, index), Ok(Takes::Start));
+        assert_eq!(boot_from(&fresh(path.clone())).known(id), Some(index));
+
+        let edit = super::canon_edit(id, index).unwrap();
+        super::apply_pending_lmb_edit(&mut doc, Some(edit), false);
+        let text = doc.to_file_text();
+        let reloaded = LmbDocument::from_file_text(&text);
+        let state = fresh(path.clone());
+        assert!(state.store.canon_doc.set(super::LmbDoc::parse(&text)).is_ok());
+        assert_eq!(super::shown_canon(&state, id), Some(index));
+        let env = build_startup_plan(&reloaded, false).resolve(|_| false);
+        assert!(env.contains(&StartupEnv::Menu("LARP_FG_CAMERA", token.to_owned())));
+    }
+    assert!(matches!(super::canon_edit(id, 3), Err(HostError::Rejected)));
+}
+
+#[test]
 fn ds_ps5_feel_round_trips_registry_f10_and_startup_environment() {
     use super::super::lmb_config::{LmbDocument, StartupEnv, build_startup_plan, read_menu_values};
     use larp_settings_core::registry::{Backend, PresetScope, SettingId as CoreId, When, setting};
