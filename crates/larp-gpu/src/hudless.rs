@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn the_pq_output_draws_the_colour_without_the_interface_for_the_copy_and_presents_it_with() {
-        use std::ptr::{from_ref, null, null_mut};
+        use std::ptr::{from_ref, null};
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
         use windows::core::{IUnknown, Interface};
@@ -854,22 +854,8 @@ mod tests {
         host.execute(&[&list]);
         unsafe { host.device.GetDeviceRemovedReason() }.expect("device removed");
         discarded(list.take_hudless());
-        let words = snaps.map(|(buffer, footprint)| {
-            let mut ptr = null_mut();
-            let pitch = footprint.Footprint.RowPitch as usize;
-            let rows = footprint.Footprint.Height as usize;
-            let range = D3D12_RANGE { Begin: 0, End: footprint.Offset as usize + pitch * rows };
-            unsafe { buffer.Map(0, Some(&range), Some(&mut ptr)) }.expect("map read back");
-            let mut words = Vec::new();
-            for y in 0..rows {
-                for x in 0..footprint.Footprint.Width as usize {
-                    let at = footprint.Offset as usize + y * pitch + x * 4;
-                    words.push(u32::from_le_bytes(unsafe { ptr.cast::<u8>().add(at).cast::<[u8; 4]>().read_unaligned() }));
-                }
-            }
-            unsafe { buffer.Unmap(0, None) };
-            words
-        });
+        let words = snaps.map(|(buffer, footprint)| crate::capture::readback_words(&buffer, &footprint));
+        assert!(words.iter().all(|w| w.len() == 48 * 40));
         assert!(words[0].iter().all(|&w| w == BEFORE), "the copy is the output of the colour before the interface");
         assert!(words[1].iter().all(|&w| w == WITH), "the presented texture is the output of the colour with it");
         assert!(words[2].iter().all(|&w| w == WITH), "the pass's source gets its interface back");

@@ -419,7 +419,7 @@ pub(crate) fn jpeg_bytes(w: u32, h: u32, rgb: &[u8], quality: f32) -> Option<Vec
         let frame = frame?;
         if let Some(bag) = props.as_ref() {
             // Set ImageQuality = quality (VT_R4 = 4) via IPropertyBag2::Write (vtable slot 4).
-            let mut prop_name: Vec<u16> = "ImageQuality ".encode_utf16().collect();
+            let mut prop_name: Vec<u16> = "ImageQuality\0".encode_utf16().collect();
             let pb = RawPropBag2 {
                 dw_type: 0,
                 vt: 0,
@@ -653,6 +653,75 @@ fn read_back_of(
     }
 }
 
+// RowPitch is the stride between rows. GetCopyableFootprints can end the
+// buffer immediately after the final texel, before the next row boundary.
+fn rgba32_read_range(placed: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT, capacity: u64) -> Option<D3D12_RANGE> {
+    let f = placed.Footprint;
+    let pitch = u64::from(f.RowPitch);
+    let row = u64::from(f.Width) * 4;
+    if row == 0 || row > pitch || f.Depth != 1 {
+        return None;
+    }
+    let last = u64::from(f.Height.checked_sub(1)?) * pitch;
+    let end = placed.Offset.checked_add(last)?.checked_add(row)?;
+    if end > capacity || end > isize::MAX as u64 {
+        return None;
+    }
+    Some(D3D12_RANGE { Begin: placed.Offset as usize, End: end as usize })
+}
+
+#[test]
+fn rgba32_read_range_ends_at_the_last_texel() {
+    let mut placed = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+        Offset: 512,
+        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+            Width: 4,
+            Height: 4,
+            Depth: 1,
+            RowPitch: 256,
+            ..Default::default()
+        },
+    };
+    let end = 512 + 3 * 256 + 16;
+    let range = rgba32_read_range(&placed, end).unwrap();
+    assert_eq!((range.Begin, range.End), (512, end as usize));
+    assert!(rgba32_read_range(&placed, end - 1).is_none());
+    placed.Footprint.Height = 1;
+    assert_eq!(rgba32_read_range(&placed, 1024).unwrap().End, 528);
+    placed.Offset = u64::MAX - 4;
+    assert!(rgba32_read_range(&placed, u64::MAX).is_none());
+    placed.Offset = 0;
+    placed.Footprint.Width = 65;
+    assert!(rgba32_read_range(&placed, 1024).is_none());
+    placed.Footprint.Width = 4;
+    placed.Footprint.Height = 0;
+    assert!(rgba32_read_range(&placed, 1024).is_none());
+}
+
+/// Packed 32-bit texels from a completed, single-slice test readback.
+#[cfg(test)]
+pub(crate) fn readback_words(buffer: &ID3D12Resource, placed: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Vec<u32> {
+    let f = placed.Footprint;
+    // SAFETY: this is the live buffer returned by read_back.
+    let bytes = unsafe { buffer.GetDesc() }.Width;
+    let range = rgba32_read_range(placed, bytes).expect("32-bit readback exceeds the buffer");
+    let mut words = Vec::with_capacity(f.Width as usize * f.Height as usize);
+    let mut data = std::ptr::null_mut();
+    // SAFETY: Host::execute waited for the copy. Map returns the buffer base.
+    // Read only the initialized texels in the checked range, skipping padding.
+    unsafe {
+        buffer.Map(0, Some(&range), Some(&mut data)).expect("map readback");
+        for y in 0..f.Height as usize {
+            let row = data.cast::<u8>().add(range.Begin + y * f.RowPitch as usize);
+            for x in 0..f.Width as usize {
+                words.push(u32::from_le_bytes(row.add(x * 4).cast::<[u8; 4]>().read_unaligned()));
+            }
+        }
+        buffer.Unmap(0, Some(&D3D12_RANGE::default()));
+    }
+    words
+}
+
 /// Saves a frame read back by [`read_back`] (8-bit color only).
 #[inline(never)]
 pub(crate) fn save_read_back(
@@ -670,16 +739,16 @@ pub(crate) fn save_read_back(
         }
     };
     let mut data = std::ptr::null_mut();
-    // SAFETY: the copy finished (every submission is waited for); the
-    // mapping spans the footprint's rows.
+    // SAFETY: submission has completed. The checked range covers every RGBA
+    // texel but does not require unused bytes beyond the last row.
     unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
+        let Some(range) = rgba32_read_range(footprint, buffer.GetDesc().Width) else { return };
+        if buffer.Map(0, Some(&range), Some(&mut data)).is_err() {
             return;
         }
-        let len = f.RowPitch as usize * f.Height as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
+        let rows = std::slice::from_raw_parts(data.cast::<u8>().add(range.Begin), range.End - range.Begin);
         save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
-        buffer.Unmap(0, None);
+        buffer.Unmap(0, Some(&D3D12_RANGE::default()));
     }
 }
 
@@ -1421,7 +1490,8 @@ fn dump_one(
             return;
         }
         let pitch = f.RowPitch as usize;
-        let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
+        // read_back_of allocates exactly the reported bytes with base offset zero.
+        let rows = std::slice::from_raw_parts(data.cast::<u8>(), buffer.GetDesc().Width as usize);
         // A 24-bit depth plane comes back as 32-bit words: which depth values
         // (low 24 bits) and which top bytes it holds, the most common first.
         if matches!(d.Format.0, 44..=47) {
