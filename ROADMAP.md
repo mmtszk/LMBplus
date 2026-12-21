@@ -12,12 +12,13 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Add optional direct-command tracing and three graphics pipeline keys to the startup list. Verify that native Windows caches remain isolated by adapter, driver and PIX state.
 - [x] Run the [short pipeline comparison](#first-use-pipeline-observations) and repeat the final three scenes. The local comparison included two extra keys learned during the control run.
 - [x] Investigate the 160.48 ms frame and repeat both full routes with stable display state and foreground focus. See the [event timeline and results](#display-wake-and-frame-pacing). Capture a scheduler trace if the stall recurs.
+- [x] Test the [three built-in PSOs](#three-built-in-psos) without the two local additions. Verify first-use readiness on D3D12 and compare two pairs of five-scene runs in opposite orders.
 
 ### Next tasks in priority order
 
-- [ ] **P0 - Verify the shipped configuration.** Compare the previous startup list with only the three new built-in keys, using independent copies of the same cache. Match actual pipeline requests, alternate run order and record startup time, private RAM, omissions and frame times. Keep the two locally learned keys out of this comparison.
+- [ ] **P0 - Check the lower 1% lows under controlled load.** Repeat the street and green sections on an otherwise idle desktop. Match gameplay requests for `52612…8f76` and `d20e0…32ef` across both variants. Trace CPU scheduling and GPU queues if the difference persists.
 - [ ] **P0 - Complete release validation.** Check live F10 and frame generation transitions, compare aligned RT captures and investigate D3D12 warning IDs 820, 989 and 1356. Track sustained sessions separately in [deferred checks](#deferred-checks).
-- [ ] **P1 - Trace the remaining mesh omission.** Revisit the canal on the second lap with `LARP_TRACE_DIRECT_DROPS=1`. Check the character material in adjacent frames and confirm repeated use before expanding the startup list.
+- [ ] **P1 - Trace the remaining mesh omissions.** Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
 - [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
 - [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
 
@@ -85,6 +86,23 @@ Two earlier frame intervals are missing from the B time series, with no change i
 The targeted rerun covered night, the green area and the return to the city with the window in the foreground. All 2,695 measured frames were recorded, with zero direct omissions. The longest frame in the green area took 28.19 ms. The rerun did not reproduce the stall and omitted the first two laps.
 
 For the PSO update, 78 game-library tests and 2,459 GPU-library tests passed with the local shader corpus and info logging. The GPU suite skipped 124 cases. The separate Debug Layer subset passed 89 tests with one ignored, and all 11 selected hardware cases passed. These suites overlap.
+
+### Three built-in PSOs
+
+The same Zen 5 executable ran one five-scene lap per trial in A1, B1, B2, A2 order. A used the previous startup list. B added only the three shipped keys. All four application cache copies had identical initial file hashes. Neither local addition was present. The driver cache was shared. Focus and display state stayed stable throughout the routes, with no gaps in the 15,792 measured frames.
+
+| Trial | Resident graphics PSOs | Warmup end (s) | Gameplay (s) | Mean private working set (MiB) | FPS | 1% low | p99 (ms) | Target / other omissions |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A1 | 3,212 | 11.31 | 21.12 | 10,267 | 54.17 | 41.16 | 23.46 | 2 / 0 |
+| B1 | 3,215 | 10.94 | 20.58 | 10,513 | 54.46 | 39.43 | 23.55 | 0 / 1 |
+| B2 | 3,215 | 11.06 | 20.66 | 10,465 | 54.46 | 40.54 | 23.63 | 0 / 3 |
+| A2 | 3,212 | 10.97 | 20.56 | 10,469 | 55.11 | 41.29 | 23.08 | 0 / 0 |
+
+**Confirmed readiness.** A separate local D3D12 test used the same three cached recipes and shaders in each process. After `Pending::make`, B had all three pipelines ready and A had none. The first `make::ready` call succeeded for each key in B and returned no pipeline for each in A. All subsequent requests after compilation succeeded. The Debug Layer reported no errors in either test. This checks availability before drawing. The four gameplay runs used the performance executable.
+
+**Gameplay coverage.** The draw history recorded `06ba6…0679` in A1 and B1. A1 omitted two mesh commands in one frame for this key and B1 omitted zero. Only A1 requested `d20e0…32ef`, without omissions. None requested `52612…8f76`. B2 and A2 requested none of the three. An unused key provides no evidence of prevented omissions.
+
+**Preliminary timing.** Mean 1% low fell from 41.23 to 39.99 FPS. Neither B run recorded pipeline waits or omissions in its slowest 1% of frames. Other desktop activity was possible and one-second system samples cannot resolve brief contention. Scene content varied. These runs establish neither an FPS gain nor the cause of the lower 1% lows. Keep the three entries pending a matched follow-up.
 
 ### Display wake and frame pacing
 
