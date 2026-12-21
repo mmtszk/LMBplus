@@ -3741,11 +3741,69 @@ pub(crate) fn dropped_total() -> u64 {
     DROPPED_TOTAL.0.load(Ordering::Relaxed)
 }
 
-#[inline]
-fn note_dropped() {
-    DROPPED.0.fetch_add(1, Ordering::Relaxed);
-    DROPPED_TOTAL.0.fetch_add(1, Ordering::Relaxed);
+/// The branch that rejected a direct command. Only Missing consults the
+/// pipeline's completion state, never re-requesting a pipeline to diagnose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirectDrop {
+    Skipped,
+    Builder,
+    Missing,
+    PipelineMismatch,
+    PrepareFailed,
+    RectangleExpansion,
+    IndexedRectangle,
+    RectanglePipeline,
 }
+
+impl DirectDrop {
+    fn label(self, pipeline: This) -> &'static str {
+        use crate::list::indirect_drops::Reason;
+        match self {
+            Self::Missing => match crate::pipeline::indirect_missing(pipeline) {
+                Reason::BeingMade => "being_made",
+                Reason::PipelineUnavailable => "pipeline_unavailable",
+                Reason::NoPipeline => "no_pipeline",
+                _ => "missing",
+            },
+            Self::Skipped => "skipped",
+            Self::Builder => "builder",
+            Self::PipelineMismatch => "pipeline_mismatch",
+            Self::PrepareFailed => "prepare_failed",
+            Self::RectangleExpansion => "rectangle_expansion",
+            Self::IndexedRectangle => "indexed_rectangle",
+            Self::RectanglePipeline => "rectangle_pipeline",
+        }
+    }
+}
+
+#[test]
+fn direct_drop_preserves_the_failed_step_without_looking_up_a_missing_handle_twice() {
+    let absent = std::ptr::null_mut();
+    assert_eq!(DirectDrop::Missing.label(absent), "no_pipeline");
+    assert_eq!(DirectDrop::PrepareFailed.label(absent), "prepare_failed");
+    assert_eq!(DirectDrop::Skipped.label(absent), "skipped");
+    assert_eq!(DirectDrop::PipelineMismatch.label(absent), "pipeline_mismatch");
+    assert_eq!(DirectDrop::IndexedRectangle.label(absent), "indexed_rectangle");
+}
+
+#[cold]
+fn note_dropped(pipeline: usize, command: &'static str, cause: DirectDrop) {
+    DROPPED.0.fetch_add(1, Ordering::Relaxed);
+    let total = DROPPED_TOTAL.0.fetch_add(1, Ordering::Relaxed) + 1;
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var("LARP_TRACE_DIRECT_DROPS").as_deref() == Ok("1")) {
+        let this = pipeline as This;
+        let (key, shader) = crate::pipeline::indirect_drop_identity(this);
+        tracing::info!(
+            total, command, reason = cause.label(this),
+            frame = crate::frame::current(), presented = crate::queue::presented(),
+            key = %key.map_or_else(|| "none".into(), |v| format!("{v:032x}")),
+            shader = %shader.map_or_else(|| "none".into(), |v| format!("{v:016x}")),
+            "LARP_DIRECT_DROP"
+        );
+    }
+}
+
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
 type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
 
@@ -6201,26 +6259,20 @@ impl State {
             .find(|h| h.index(handle).is_some())
     }
 
-    /// Brings the host list up to date for a draw; false if the draw cannot
-    /// run on the host.
-    fn prepare(&mut self, list: &HostList, indexed: bool) -> bool {
-        self.prepare_for(list, indexed, false)
-    }
-
-    /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
-    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+    /// Keep the failed step for attribution without a second host lookup.
+    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> Result<(), DirectDrop> {
         if crate::pipeline::is_skipped(self.pipeline as This) {
-            return false;
+            return Err(DirectDrop::Skipped);
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             crate::flicker::missing(|| crate::pipeline::indirect_missing(self.pipeline as This));
-            return false;
+            return Err(DirectDrop::Missing);
         };
         if p.compute || p.mesh != mesh {
             once!(mesh, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
-            return false;
+            return Err(DirectDrop::PipelineMismatch);
         }
-        self.prepare_with_pipeline(list, p, indexed)
+        self.prepare_with_pipeline(list, p, indexed).then_some(()).ok_or(DirectDrop::PrepareFailed)
     }
 
     /// Like [`State::prepare_with_pipeline`], returning the actually bound
@@ -8557,7 +8609,7 @@ impl State {
             return;
         }
         if crate::pipeline::is_skipped(self.pipeline as This) {
-            note_dropped();
+            note_dropped(self.pipeline, "dispatch", DirectDrop::Skipped);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return;
@@ -8565,7 +8617,7 @@ impl State {
         // The console's structure builder never runs (`crate::bvh`): reached only with its
         // calls not hooked.
         if crate::pipeline::is_builder(self.pipeline as This) {
-            note_dropped();
+            note_dropped(self.pipeline, "dispatch", DirectDrop::Builder);
             once!("ray-tracing structure builder: a stage of the console's is dispatched (its calls are not hooked), not run");
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_why_of(
@@ -8587,7 +8639,7 @@ impl State {
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "dispatch: dropped, no host pipeline"
             );
-            note_dropped();
+            note_dropped(self.pipeline, "dispatch", DirectDrop::Missing);
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -8619,7 +8671,7 @@ impl State {
         });
         let bound = self.bind_with_dispatch_scope(list, p, true, resource_free);
         if !self.post_bind_vignette_cb(list, p, true, bound) {
-            note_dropped();
+            note_dropped(self.pipeline, "dispatch", DirectDrop::PrepareFailed);
             return;
         }
         if p.stages.first().is_some_and(|s| s.shader.hash == crate::rrhit::RESOLVE) {
@@ -9710,7 +9762,8 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
         let flicker = crate::flicker::Draw::begin();
-        let ran = if self.prepare_for(list, false, true) {
+        let prepared = self.prepare_for(list, false, true);
+        let ran = if prepared.is_ok() {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("mesh {x}"), false));
             #[cfg(not(feature = "diagnostics"))]
@@ -9749,8 +9802,8 @@ impl State {
                 ran.then_some(()).ok_or(crate::list::indirect_drops::Reason::BindFailed));
         }
         self.queried(list, ran);
-        if !ran {
-            note_dropped();
+        if let Err(cause) = prepared {
+            note_dropped(self.pipeline, "mesh", cause);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -13182,19 +13235,20 @@ impl State {
         let mut replay =
             if crate::hudless::wanted() { self.before_shown_target(list, vertices == 3 && instances == 1) } else { None };
         let flicker = crate::flicker::Draw::begin();
-        let bound_pipeline = if crate::pipeline::is_skipped(self.pipeline as This) {
-            None
+        let prepared = if crate::pipeline::is_skipped(self.pipeline as This) {
+            Err(DirectDrop::Skipped)
         } else if let Some(base_p) = crate::pipeline::host_pipeline(self.pipeline as This) {
             if base_p.compute || base_p.mesh {
                 once!(false, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
-                None
+                Err(DirectDrop::PipelineMismatch)
             } else {
-                self.prepare_bound_pipeline(list, base_p, false)
+                self.prepare_bound_pipeline(list, base_p, false).ok_or(DirectDrop::PrepareFailed)
             }
         } else {
             crate::flicker::missing(|| crate::pipeline::indirect_missing(self.pipeline as This));
-            None
+            Err(DirectDrop::Missing)
         };
+        let bound_pipeline = prepared.ok();
         let ready = bound_pipeline.is_some();
         let rect_mode = bound_pipeline.map_or(RectMode::None, |p| p.rects);
         let rects = self.topology == RECTANGLES && rect_mode == RectMode::None;
@@ -13300,7 +13354,7 @@ impl State {
                 };
                 self.mini_pix_record_draw(list, "di", None, st, [vertices, instances, 1], false, None);
             }
-            note_dropped();
+            note_dropped(self.pipeline, "draw", prepared.err().unwrap_or(DirectDrop::RectangleExpansion));
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -13674,16 +13728,24 @@ impl State {
         let flicker = crate::flicker::Draw::begin();
         // Invariant #8: indexed TOPO(19) draws may carry arbitrary IB permutations;
         // fall back cleanly to the lazy `RectMode::GeometryShader` sibling.
-        let ran = !lost && if self.topology == RECTANGLES
+        let prepared = if lost {
+            Err(DirectDrop::IndexedRectangle)
+        } else if self.topology == RECTANGLES
             && matches!(base_mode, RectMode::MeshShader | RectMode::ExpandTriangles)
         {
-            !crate::pipeline::is_skipped(self.pipeline as This)
-                && crate::pipeline::rect_gs_pipeline(self.pipeline as This)
+            if crate::pipeline::is_skipped(self.pipeline as This) {
+                Err(DirectDrop::Skipped)
+            } else {
+                crate::pipeline::rect_gs_pipeline(self.pipeline as This)
                     .filter(|gs_p| !gs_p.compute && !gs_p.mesh)
-                    .is_some_and(|gs_p| self.prepare_with_pipeline(list, gs_p, true))
+                    .ok_or(DirectDrop::RectanglePipeline)
+                    .and_then(|gs_p| self.prepare_with_pipeline(list, gs_p, true)
+                        .then_some(()).ok_or(DirectDrop::PrepareFailed))
+            }
         } else {
-            self.prepare(list, true)
+            self.prepare_for(list, true, false)
         };
+        let ran = prepared.is_ok();
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
@@ -13734,7 +13796,7 @@ impl State {
                 ran.then_some(()).ok_or(crate::list::indirect_drops::Reason::BindFailed));
         }
         self.queried(list, ran);
-        if !ran {
+        if let Err(cause) = prepared {
             if crate::mini_pix::active() {
                 let st = if matches!(crate::pipeline::indirect_missing(self.pipeline as This), crate::list::indirect_drops::Reason::BeingMade) {
                     "compiling"
@@ -13743,7 +13805,7 @@ impl State {
                 };
                 self.mini_pix_record_draw(list, "di", None, st, [indices, instances, 1], false, None);
             }
-            note_dropped();
+            note_dropped(self.pipeline, "indexed", cause);
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }

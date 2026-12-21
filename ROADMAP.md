@@ -6,36 +6,66 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 
 ## P0 release blockers
 
-### Establish the test baseline
+### P0 regression status
 
-Both release builds and the diagnostics check succeeded. The full suites still have failures. Counts below describe the initial complete engine run and the complete launcher run after the signed checkout correction. Targeted reruns are listed separately to keep the totals auditable.
+The previous package used source revision `1b1ea32`. Its initial workspace logs recorded 5,866 passing, 18 failing and 179 ignored engine results, plus 637 passing, 5 failing and 2 ignored launcher results. Those totals include child-process summaries. The checks below refer to the P0 update.
 
-| Suite | Passed | Failed | Ignored | Follow-up |
-|---|---:|---:|---:|---|
-| Engine workspace | 5,866 | 18 | 179 | The same 16 failures recurred on the fork baseline and the candidate in serial runs with matching Agility DLLs. The other two passed separately. |
-| Launcher workspace | 637 | 5 | 2 | Two launch-lock failures passed serially. Three items remain open. |
-
-| Start here | Symptom and next action | Acceptance check |
+| Item | Change and evidence | Still to check |
 |---|---|---|
-| `crates/larp-gpu/src/texture.rs`, `alias_refresh_tests::read_uniform_word` and `hudless.rs` | Seven alias tests and one HUD-less PQ readback report an invalid mapping parameter. Compare the readback range, footprint, buffer size and fence completion under the same runtime. | Read back the expected pixels with the matching D3D12 runtime present. Run the Debug Layer and retain the invalid-range case as a regression test. |
-| `crates/larp-gpu/src/rt.rs`, `invalidate_refused_tlas` and `refused_blas_propagates_only_to_snapshot_dependent_tlas_by_job_index` | A newer refit owner disappears in a refusal test. Trace the snapshot job index and ownership changes before altering invalidation. | Preserve a later valid owner while invalidating only dependent structures. Check reflections, shadows and device removal reports in the same scene. |
-| `crates/larp-gpu/src/gut_uma.rs` and `hot_swap.rs` | An unwritten range is recopied. Two live-setting tests fail around acknowledgement and scale selection. Isolate dirty-page state, temporary paths and test lifetimes. | A repeated read copies no untouched bytes. Changing the upscaler produces one acknowledgement and a consistent RR scale across restarts. |
-| `crates/larp-gpu/src/pipeline/dual.rs`, `rr_raw_siblings_match_the_stock_abi_for_every_keep_mask` | A local shader corpus was unavailable. Configure `LARP_CORPUS_DXBC_DIR` on an authorized test machine. Keep the corpus out of Git. | Compare every mask with its original ABI. Report missing inputs separately from execution failures. |
-| `apps/larp/src/settings_schema.rs`, `apps/larp/src/run.rs`, `crates/larp-hle/src/settings` and `crates/larp-core/src/i18n.rs` | Reconcile `fg_camera` with the startup rows, inspect the settings audit fixture and complete the German catalogue, which currently covers 481 of 487 keys. | Check launcher and F10 round trips. Validate all UTF-8 catalogues, placeholders and the rendered audit without suppressing mismatches. |
-| `crates/larp-recomp/src/check.rs` and `crates/larp-shader/tests/w5_gpu_structural.rs`, `find_tool` | One byte-offset test passed in isolation. The structural test searches for `dxc` literally on Windows. The four structural cases passed with the signed compiler available under that name. | Make the fixture deterministic and verify executable discovery on a fresh Windows checkout with `dxc.exe`. |
-| `launcher/apps/larp-launcher/src/preflight.rs`, `pagefile_check`, `launch.rs`, `gui/smoke.rs` and the `home_quick_pill_toggles_the_beer_rr_combo_for_rtx_owners` test | Check the pagefile-warning fixture, isolate launcher locks, run the Steam-dependent smoke test on a dedicated host and inspect RR quick-control visibility. | Test both parallel and serial execution. Use simulated system states for preflight tests. Verify setup, Play, F10, close and restart with a disposable profile. |
+| 1. GPU readback | `capture.rs::rgba32_read_range` bounds single-slice reads. The 4 × 4 test buffer ended at byte 784 and the 48 × 40 buffer at byte 10,176. All seven alias cases and HUD-less PQ passed with Agility, Debug Layer and DRED. A short buffer is rejected before mapping. | Exercise additional non-32-bit diagnostic captures. |
+| 2. RT ownership | `rt.rs::refit_note` skips registration when refits are disabled. The fixture now registers both owners, drops the cancelled recording and checks its tokens. The newer owner survives. The separate device-only heap detachment test also passed. | Compare reflections and shadow edges in aligned captures. The cancellation test gives no visual guarantee. |
+| 3. Memory and live settings | `gut_uma.rs` tests fault in demand-zero pages before sampling. Clean full ranges copy zero bytes and later writes stay bounded. `hot_swap.rs` supplies deterministic world and frame state to the real controller. All five RR scales and delayed ACK checks passed. | First access can still populate pages. A partially covered edge page may still be recopied. Verify live FG transitions on a dedicated run. |
+| 4. RR ABI | `pipeline/dual.rs` compared five original programs from the local cache with each of five keep masks. All 25 ABI checks passed, including the negative controls for changed inputs. | Keep the external corpus private and supply it when repeating the checks. |
+| 5. Settings | `settings/extra.rs` and `layout.rs` expose the three FG camera tokens. Launcher persistence, F10 storage and restart tests passed. All ten catalogues have 492 matching keys and placeholder checks. The LF audit fixture matches the rendered bytes. | Check the physical F10 interaction during a manual game session. Scripted input disables the overlay. |
+| 6. Recompiler and DXC | `larp-recomp/src/check.rs` serializes writers of the last-mismatch diagnostic. Offsets 37 and 5 passed. `w5_gpu_structural.rs::find_tool` finds the installed Windows SDK compiler. All five cases passed without a shim. | Repeat native tool discovery on another SDK installation. |
+| 7. Launcher | Tests isolate pagefile plans, GPU identity, mock Steam state and launch locks. Independent test installations can run together. Overlapping launches in the same fixture still fail until the guard is dropped. | Test the real Steam integration separately. Keep the current user's client and library untouched during automated tests. |
 
-Sixteen cases failed on both `68ca327` and the candidate with the same Agility DLLs. The byte-offset case passed serially on both builds. The DXC case passed separately once the compiler was discoverable. The missing corpus is a test dependency. The observed readback failures warrant investigation even though the game reached the world.
+### Validation record
 
-### Verify the final package under sustained load
+The P0 engine workspace run recorded **5,880 passed, 6 failed and 179 ignored** using the same counting method as the baseline. All 18 original failures passed. Two other tests require the info-level FG writer and four require external shader inputs beyond the five RR programs. The first run inherited a warning-only log filter and started with just those five programs. Use `LARP_LOG=info` and an authorized local corpus when reproducing these checks. Totals for the first run remain separate from the reruns.
+
+| Follow-up | Result |
+|---|---|
+| GPU library | 2,458 passed, 124 ignored after restoring the info-level writer. The 89-case Debug Layer subset passed and the one skipped heap test passed separately on the adapter. |
+| External shader checks | After adding the required inputs, all 12 RR sibling tests passed. The two sun tests and the flat-table case passed in release mode. The slower duplicate debug rerun was stopped. All six initial failures from this P0 run passed separately. There was no second full engine run. |
+| Menu and restart | 45 checks passed after adding the two-store F10 round trip. |
+| Launcher workspace | 643 passed, 0 failed and 2 ignored in each full run, at four threads and one thread. |
+| Local build | Standard and Zen 5 release builds, the diagnostics check, launcher release build, self-test and inventory passed. The Zen 5 package reached gameplay on the RTX 5090 and closed normally. The short validation session logged 4,788 warnings with ID 1356, 53 with ID 989 and 23 with ID 820. It logged zero Debug Layer errors and no device removal. |
+
+The launcher totals include a nested child test. Counting only top-level summaries gives 5,768 passing and six failing cases for the engine and 642 passing cases for each launcher run. Ignored tests are outside the coverage totals.
+
+### Deferred checks
+
+The current scope covers regression tests, Direct3D 12 validation and a short gameplay check. The following sustained-load and performance work is deferred. Do not treat the initial measurements as final performance results.
 
 1. Build `68ca327` and the candidate with the same compiler, profile, CPU flags, driver and runtime files. Keep the original application cache and saves untouched. Use independent copies of one cache snapshot for warm runs and an empty directory for cold runs.
 2. Compare four combinations of original and updated code with original and selected settings. Record which settings the older binary actually understands. Isolate the `bakes` policy from existing switches. Alternate order for at least three matched pairs and report the spread, rejected runs and first-driver-run costs.
 3. Hold output, HDR, RR, DLSS mode, Reflex, frame limit and weather fixed. Keep Frame Generation off. Use the same camera path, validate position and window focus, and separate transitions from moving intervals. Collect mean FPS, slowest 1% mean converted to FPS, p50/p95/p99, stalls over 33.3 and 50 ms, missed draws and PSO waits.
 4. Run each build for 30–60 minutes. Compare private working set and commit at equal points on each lap, local and non-local GPU memory, cache churn, loading stalls and shutdown. A one-time working-set reduction cannot establish a leak fix.
-5. Repeat full Debug Layer and DRED validation on the shipping binary. The earlier zero-error results apply to B14. Investigate warning IDs 820, 989 and 1356. Preserve pipeline blob isolation by adapter, driver and PIX state.
+5. Extend Debug Layer and DRED coverage to a sustained run with multiple scenes. Compare the B14 logs with the short P0 check. Investigate warning IDs 820, 989 and 1356. Preserve pipeline blob isolation by adapter, driver and PIX state.
 
 ## P1 performance and image quality
+
+### First-use pipeline observations
+
+On the RTX 5090, two runs of the same Zen 5 executable used separate copies of the initial cache. Both used the same three laps of five scripted scenes at 3440 by 1440, with HDR and RR enabled and frame generation off. A reconstructed the previous startup set. B added three shipped keys and two locally learned keys. The latter two remain local. The driver cache could carry over from A to B.
+
+| Metric | A | B |
+|---|---:|---:|
+| Resident graphics PSOs after warmup | 3,212 | 3,217 |
+| Direct commands omitted in measured scenes | 24 | 1 |
+| Direct commands omitted including transitions | 25 | 1 |
+| Total pipeline waits in measured scenes | 22.81 ms | 12.42 ms |
+| Average FPS | 54.44 | 54.22 |
+| 1% low | 41.00 | 37.36 |
+| Frame time p99 | 23.39 ms | 23.56 ms |
+| Mean private working set across the route | 10,845 MiB | 10,782 MiB |
+
+All observed omissions were mesh dispatches waiting for a pipeline. The same position-only pipeline was requested in both runs and missed three commands in A and zero in B. Different objects appeared on the route. The history file cannot establish whether the two locally seeded pipelines were requested again. These measurements do not isolate the effect of the three shipped keys or establish an FPS improvement.
+
+A 160.48 ms frame in scene 14 of B had no pending pipeline or additional pipeline wait. Window focus changed later. Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. The next check should trace the long frame alongside device and audio events, hold window focus fixed and repeat with the same driver cache state. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
+
+### Remaining work
 
 | Area and starting points | Evidence and next decision | How to verify |
 |---|---|---|
@@ -56,14 +86,16 @@ Sixteen cases failed on both `68ca327` and the candidate with the same Agility D
 
 ## Verification commands
 
-Run these from a clean source checkout with the dependencies described in the [build instructions](README.md#build-from-source).
+Run these from a clean source checkout with the dependencies described in the [build instructions](README.md#build-from-source). Set `LARP_CORPUS_DXBC_DIR` to an authorized directory of original, hash-named DXBC inputs outside Git. Supplying only the five programs used in `pipeline::dual` leaves other corpus tests without their inputs. Place matching Agility and SDK Layers DLLs next to the GPU test binary under `D3D12/`. Run the Debug Layer subset in a separate shell with `LARP_D3D12_DEBUG=1` and `LARP_D3D12_DRED=1`.
 
 ```powershell
-cargo test --workspace --locked --no-fail-fast
+$env:LARP_LOG = 'info'
+cargo test --workspace --locked --no-fail-fast -- --test-threads=2
 cargo test --locked -p larp-gpu --lib -- legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory
 cargo check --workspace --locked --features diagnostics
 cargo build --release --locked -p larp
-cargo test --manifest-path launcher/Cargo.toml --workspace --locked --no-fail-fast
+cargo test --manifest-path launcher/Cargo.toml --workspace --locked --no-fail-fast -- --test-threads=4
+cargo test --manifest-path launcher/Cargo.toml --workspace --locked --no-fail-fast -- --test-threads=1
 ```
 
 Record the source revision, compiler, driver, runtime DLL versions, effective configuration and test exclusions. Keep diagnostic captures separate from scored performance runs.

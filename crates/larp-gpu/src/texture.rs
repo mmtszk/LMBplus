@@ -767,41 +767,12 @@ mod alias_refresh_tests {
     }
 
     fn read_uniform_word((buffer, footprint): &(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)) -> u32 {
-        let mut ptr = std::ptr::null_mut();
-        let pitch = footprint.Footprint.RowPitch as usize;
+        let words = crate::capture::readback_words(buffer, footprint);
         let width = footprint.Footprint.Width as usize;
-        let height = footprint.Footprint.Height as usize;
-        let range = D3D12_RANGE { Begin: 0, End: footprint.Offset as usize + pitch * height };
-        // SAFETY: readback buffer after completed execute.
-        unsafe {
-            buffer.Map(0, Some(&range), Some(&mut ptr)).expect("map readback");
+        for (i, &word) in words.iter().enumerate() {
+            assert_eq!(word, words[0], "inconsistent texel at ({}, {})", i % width, i / width);
         }
-        let base = ptr.cast::<u8>();
-        let mut first = None;
-        for y in 0..height {
-            for x in 0..width {
-                let mut bytes = [0u8; 4];
-                // SAFETY: within mapped readback footprint.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        base.add(footprint.Offset as usize + y * pitch + x * 4),
-                        bytes.as_mut_ptr(),
-                        4,
-                    );
-                }
-                let word = u32::from_le_bytes(bytes);
-                match first {
-                    None => first = Some(word),
-                    Some(expected) => assert_eq!(word, expected, "inconsistent texel at ({x}, {y})"),
-                }
-            }
-        }
-        let empty = D3D12_RANGE { Begin: 0, End: 0 };
-        // SAFETY: matching unmap for `Map` above.
-        unsafe {
-            buffer.Unmap(0, Some(&empty));
-        }
-        first.expect("non-empty texture")
+        words[0]
     }
 
     #[test]

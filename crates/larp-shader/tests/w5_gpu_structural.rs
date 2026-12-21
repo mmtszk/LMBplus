@@ -13,25 +13,50 @@ fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+fn tool_in(dir: &std::path::Path, name: &str) -> Option<PathBuf> {
+    let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if exe.is_file() {
+        return Some(exe);
+    }
+    let raw = dir.join(name);
+    raw.is_file().then_some(raw)
+}
+
 fn find_tool(name: &str) -> Option<PathBuf> {
+    if name == "dxc" {
+        if let Some(path) = std::env::var_os("DXC").map(PathBuf::from).filter(|p| p.is_file()) {
+            return Some(path);
+        }
+    }
     if let Some(tools) = std::env::var_os("LARP_TOOLS") {
         let base = PathBuf::from(tools);
-        for sub in [
-            base.join("dxc/bin").join(name),
-            base.join("bin").join(name),
-            base.join("ubuntu/usr/lib/llvm-21/bin").join(name),
-            base.join("ubuntu/usr/bin").join(name),
-        ] {
-            if sub.is_file() {
-                return Some(sub);
+        for dir in ["dxc/bin", "bin", "ubuntu/usr/lib/llvm-21/bin", "ubuntu/usr/bin"] {
+            if let Some(path) = tool_in(&base.join(dir), name) {
+                return Some(path);
             }
         }
     }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|p| p.join(name))
-            .find(|p| p.is_file())
-    })
+    if let Some(paths) = std::env::var_os("PATH") {
+        if let Some(path) = std::env::split_paths(&paths).find_map(|dir| tool_in(&dir, name)) {
+            return Some(path);
+        }
+    }
+    // Match the native build on machines without a developer shell.
+    #[cfg(windows)]
+    if name == "dxc" {
+        let kits = PathBuf::from(std::env::var_os("ProgramFiles(x86)")?).join(r"Windows Kits\10\bin");
+        return std::fs::read_dir(kits).ok()?.flatten()
+            .filter_map(|v| tool_in(&v.path().join("x64"), name))
+            .max();
+    }
+    None
+}
+
+#[test]
+fn tool_lookup_accepts_a_native_executable_by_stem() {
+    let exe = std::env::current_exe().unwrap();
+    let stem = exe.file_stem().unwrap().to_str().unwrap();
+    assert_eq!(tool_in(exe.parent().unwrap(), stem).as_ref(), Some(&exe));
 }
 
 fn validate_with_dxv(dxil_container: &[u8], label: &str) {

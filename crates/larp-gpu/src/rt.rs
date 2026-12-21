@@ -10923,8 +10923,15 @@ mod live_parts_tests {
         // Discarded recording cancels its own REFITS + pending tokens while preserving newer owners.
         let rec1 = super::alloc_record_id();
         let rec2 = super::alloc_record_id();
-        super::refit_note(0xF100, Some(super::Refit { count: 1, flags: 1, gpu: 0xAA, updates: 0, record_id: rec1 }));
-        super::refit_note(0xF200, Some(super::Refit { count: 1, flags: 1, gpu: 0xBB, updates: 0, record_id: rec2 }));
+        // Exercise cancellation even on hosts where refit_note is disabled by default.
+        // Seed both owners directly, without changing the process-wide refit policy.
+        {
+            let mut registry = super::REFITS.lock().unwrap_or_else(|e| e.into_inner());
+            let entries = registry.get_or_insert_with(std::collections::HashMap::new);
+            for (dest, gpu, record_id) in [(0xF100, 0xAA, rec1), (0xF200, 0xBB, rec2)] {
+                assert!(entries.insert(dest, super::Refit { count: 1, flags: 1, gpu, updates: 0, record_id }).is_none());
+            }
+        }
         let (tok_d1, tok_d2) = {
             let mut s = super::heap_slots();
             let s = s.get_or_insert_with(Slots::default);
@@ -10955,7 +10962,7 @@ mod live_parts_tests {
             assert!(!s.take_pending(0xF100, tok_d1), "discarded pending token must be cancelled");
             assert!(s.take_pending(0xF200, tok_d2), "unrelated pending token must survive");
         }
-        super::refit_note(0xF200, None);
+        super::REFITS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().unwrap().remove(&0xF200);
 
         hs.register_handle(1, 0x1111, 0xA000, None);
         let old_tok = hs.by_handle[&0x1111].1;

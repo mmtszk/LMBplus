@@ -78,6 +78,12 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("LARP_MFG_UNLOCKER"),
     },
     Start {
+        key: "fg_camera",
+        store: Store::Menu,
+        values: &[("projection", "look.fg_camera.projection"), ("synced", "look.fg_camera.synced"), ("real", "look.fg_camera.real")],
+        first: Some("LARP_FG_CAMERA"),
+    },
+    Start {
         key: "fg_backend",
         store: Store::Menu,
         values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
