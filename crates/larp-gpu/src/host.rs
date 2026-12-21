@@ -84,6 +84,7 @@ mod bubbles;
 pub(crate) struct Host {
     pub(crate) dynamic_depth_bias: bool,
     pub(crate) device: ID3D12Device,
+    format_support: [std::sync::OnceLock<D3D12_FORMAT_SUPPORT1>; 256],
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
     /// Leaf lock serializing `queues[GRAPHICS]` submissions across submit and
@@ -2942,6 +2943,7 @@ fn create() -> windows::core::Result<Host> {
         Ok(Host {
             dynamic_depth_bias,
             device,
+            format_support: [const { std::sync::OnceLock::new() }; 256],
             queues: [queue, compute],
             graphics_queue_lock: Mutex::new(()),
             present_lock: Mutex::new(()),
@@ -16605,7 +16607,7 @@ impl Host {
         let live = match (resource, orig_res_desc.as_ref()) {
             (Some(texture), Some(res_desc)) => {
                 match validate_live_rtv_desc(res_desc, desc, |f| {
-                    rtv_format_supported(&self.device, f)
+                    self.supports_format(f, D3D12_FORMAT_SUPPORT1_RENDER_TARGET)
                 }) {
                     Some(valid_desc) => Some((texture, valid_desc)),
                     None => {
@@ -16644,7 +16646,7 @@ impl Host {
                     let null_desc = sanitize_null_rtv_desc(
                         orig_res_desc.as_ref().map(|d| d.Format),
                         desc,
-                        |f| rtv_format_supported(&self.device, f),
+                        |f| self.supports_format(f, D3D12_FORMAT_SUPPORT1_RENDER_TARGET),
                     );
                     self.device
                         .CreateRenderTargetView(None, Some(&null_desc), handle);
@@ -16666,7 +16668,7 @@ impl Host {
         // SAFETY: a live resource.
         let res_desc = unsafe { resource.GetDesc() };
         let Some(valid_desc) =
-            validate_live_dsv_desc(&res_desc, desc, |f| dsv_format_supported(&self.device, f))
+            validate_live_dsv_desc(&res_desc, desc, |f| self.supports_format(f, D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL))
         else {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
@@ -16695,52 +16697,33 @@ impl Host {
     }
 }
 
-fn rtv_format_supported(
-    device: &ID3D12Device,
-    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
-) -> bool {
-    if format.0 == 0 {
-        return false;
+impl Host {
+    /// Each device returns all Support1 bits in one query. Keep the bits,
+    /// not a separate locked list of yes/no answers per type of view.
+    pub(crate) fn supports_format(
+        &self,
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+        required: D3D12_FORMAT_SUPPORT1,
+    ) -> bool {
+        if format.0 == 0 {
+            return false;
+        }
+        let query = || {
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+            // SAFETY: the live device writes Support1 and Support2 for the requested format.
+            if unsafe { crate::feature_support::query(&self.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }.is_ok() {
+                support.Support1
+            } else {
+                D3D12_FORMAT_SUPPORT1_NONE
+            }
+        };
+        let bits = match self.format_support.get(format.0 as usize) {
+            Some(slot) => *slot.get_or_init(query),
+            // Preserve a direct driver query for formats beyond the known DXGI range.
+            None => query(),
+        };
+        bits.0 & required.0 == required.0
     }
-    static KNOWN: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&(_, ok)) = known.iter().find(|&&(f, _)| f == format.0) {
-        return ok;
-    }
-    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-        Format: format,
-        ..Default::default()
-    };
-    // SAFETY: plain feature query on a live device.
-    let ok = unsafe { crate::feature_support::query(device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
-    .is_ok()
-        && (support.Support1.0 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0) != 0;
-    known.push((format.0, ok));
-    ok
-}
-
-fn dsv_format_supported(
-    device: &ID3D12Device,
-    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
-) -> bool {
-    if format.0 == 0 {
-        return false;
-    }
-    static KNOWN: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&(_, ok)) = known.iter().find(|&&(f, _)| f == format.0) {
-        return ok;
-    }
-    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-        Format: format,
-        ..Default::default()
-    };
-    // SAFETY: plain feature query on a live device.
-    let ok = unsafe { crate::feature_support::query(device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
-    .is_ok()
-        && (support.Support1.0 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL.0) != 0;
-    known.push((format.0, ok));
-    ok
 }
 
 fn sanitize_null_rtv_desc(

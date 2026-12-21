@@ -291,15 +291,10 @@ pub(crate) fn target_format(format: u32) -> u32 {
             let Some(host) = crate::host::host() else {
                 return false;
             };
-            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-                Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32),
-                ..Default::default()
-            };
-            // SAFETY: a plain query into our own structure.
-            let asked = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) };
-            let both = D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0
-                | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0;
-            let refused = asked.is_err() || support.Support1.0 & both != both;
+            let refused = !host.supports_format(
+                windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32),
+                D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW,
+            );
             if refused {
                 tracing::debug!(
                     format = f,
@@ -3380,16 +3375,8 @@ pub(crate) fn s3_rtv_clear_format(dimension: u32, format: u32) -> Option<u32> {
     .is_ok()
         && info.PlaneCount == 1;
 
-    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-        Format: DXGI_FORMAT(clear_fmt as i32),
-        ..Default::default()
-    };
-    // SAFETY: plain device feature query on a live device.
     let rtv_ok = single_plane
-        && unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
-        .is_ok()
-        && (support.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET).0 != 0
-        && (support.Support1 & dim_bit).0 != 0;
+        && host.supports_format(DXGI_FORMAT(clear_fmt as i32), D3D12_FORMAT_SUPPORT1_RENDER_TARGET | dim_bit);
 
     let ans = rtv_ok.then_some(clear_fmt);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());

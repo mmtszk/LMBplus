@@ -4291,7 +4291,7 @@ fn buffer_view_ok(
             } else {
                 D3D12_FORMAT_SUPPORT1_BUFFER
             };
-            buffer_format_support(format).0 & required.0 == required.0
+            host().is_some_and(|h| h.supports_format(format, required))
         })
 }
 
@@ -4317,33 +4317,6 @@ fn buffer_uav_view_ok(format: DXGI_FORMAT, buffer: &D3D12_BUFFER_UAV, width: u64
         width,
         true,
     )
-}
-
-fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
-    static FORMATS: [std::sync::OnceLock<D3D12_FORMAT_SUPPORT1>; 256] =
-        [const { std::sync::OnceLock::new() }; 256];
-    let Some(slot) = FORMATS.get(format.0 as usize) else {
-        return D3D12_FORMAT_SUPPORT1_NONE;
-    };
-    if let Some(&cached) = slot.get() {
-        return cached;
-    }
-    let Some(host) = host() else {
-        return D3D12_FORMAT_SUPPORT1_NONE;
-    };
-    *slot.get_or_init(|| {
-        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-            Format: format,
-            ..Default::default()
-        };
-        // SAFETY: plain query into our own struct.
-        let asked = unsafe { crate::feature_support::query(&host.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) };
-        if asked.is_ok() {
-            support.Support1
-        } else {
-            D3D12_FORMAT_SUPPORT1_NONE
-        }
-    })
 }
 
 /// How many of `count` elements of `element` bytes from `first` on lie in
@@ -5240,33 +5213,14 @@ fn fits(d: &D3D12_RESOURCE_DESC, mut format: Option<&mut DXGI_FORMAT>, unordered
     stores(view, unordered)
 }
 
-/// Whether the host supports typed unordered access views in `format`.
-fn typed_store(format: u32) -> bool {
-    static KNOWN: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(&(_, ok)) = known.iter().find(|(f, _)| *f == format) {
-        return ok;
-    }
-    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
-        Format: DXGI_FORMAT(format as i32),
-        ..Default::default()
-    };
-    let ok = host().is_some_and(|h| {
-        // SAFETY: a plain query into a struct of its size.
-        unsafe { crate::feature_support::query(&h.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }
-        .is_ok()
-            && support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0
-    });
-    known.push((format, ok));
-    ok
-}
-
 /// Whether an unordered view in `format` can be made (any other view can):
 /// a host without typed stores to that format removes the device for one
 /// (NVIDIA and B5G5R5A1_UNORM: DXGI_ERROR_INVALID_CALL). Such a view is null
 /// instead: its writes are dropped.
 fn stores(format: u32, unordered: bool) -> bool {
-    if !unordered || typed_store(format) {
+    if !unordered || host().is_some_and(|h| {
+        h.supports_format(DXGI_FORMAT(format as i32), D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)
+    }) {
         return true;
     }
     once!(format, "unordered texture view: in a format the host cannot store, its writes are dropped");
@@ -6858,6 +6812,30 @@ mod tests {
         assert_eq!(index.lock().unwrap()[&12], [(4, key)]);
         HostHeap::update_reverse_index(&index, 4, key, REMADE_AWAY);
         assert!(index.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a D3D12 adapter"]
+    fn shared_format_support_preserves_distinct_view_requirements() {
+        let gpu = host().expect("D3D12 adapter");
+        let typed = D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
+        let buffer = D3D12_FORMAT_SUPPORT1_BUFFER;
+        let rt = D3D12_FORMAT_SUPPORT1_RENDER_TARGET;
+        assert!(!gpu.supports_format(DXGI_FORMAT_UNKNOWN, rt));
+        for id in [2, 10, 28, 29, 39, 40, 41, 42, 45, 54, 67, 71, 86, 87, 115] {
+            let format = DXGI_FORMAT(id);
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+            // SAFETY: initialized DXGI format and an exact feature structure.
+            unsafe { crate::feature_support::query(&gpu.device, D3D12_FEATURE_FORMAT_SUPPORT, &mut support) }.unwrap();
+            let masks = [buffer, typed, rt, D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL, buffer | typed, rt | typed];
+            for mask in masks.into_iter().chain(masks.into_iter().rev()) {
+                assert_eq!(
+                    gpu.supports_format(format, mask),
+                    support.Support1.0 & mask.0 == mask.0,
+                    "format {id}, mask {mask:?}",
+                );
+            }
+        }
     }
 
     #[test]
