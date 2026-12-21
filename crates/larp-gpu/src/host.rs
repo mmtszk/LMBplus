@@ -21941,11 +21941,6 @@ impl Meter {
         let planes = crate::resource::PLANES[0].swap(0, Ordering::Relaxed) as f64 / frames;
         // Copies in the card's memory (`crate::shadow::cards`).
         let card = crate::shadow::card_stats();
-        #[cfg(feature = "diagnostics")]
-        let slow = crate::watch::slow_asks();
-        // Over the same frames as the counts above.
-        #[cfg(feature = "diagnostics")]
-        let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
             // Counts taken only here span the frames since the last logged
@@ -21989,10 +21984,11 @@ impl Meter {
                 merge_settles,
                 heap_pass_why,
                 freed_slots,
+                // These counters reset on read. Drain them only for the full reporting interval.
                 #[cfg(feature = "diagnostics")]
-                slow,
+                slow: crate::watch::slow_asks(),
                 #[cfg(feature = "diagnostics")]
-                drops,
+                drops: crate::pipeline::take_drops(),
             };
             if crate::perf_flags::async_meter() {
                 pgo_maybe_reset_after_compile(draws, dropped, crate::pipeline::making());
@@ -23613,12 +23609,25 @@ mod meter_tests {
             for (i, n) in [400, 800].into_iter().enumerate() {
                 crate::descriptor::host::FREED_SLOTS[i].fetch_add(n, Ordering::Relaxed);
             }
+            #[cfg(feature = "diagnostics")]
+            for _ in 0..10 {
+                crate::pipeline::note_why("meter probe".to_owned());
+            }
             second(&mut meter, hwnd, 30, Duration::ZERO);
             lines.lock().unwrap().clear();
             // Taken every second: 20 passes over the 10 frames of the last.
+            #[cfg(feature = "diagnostics")]
+            for _ in 0..10 {
+                crate::pipeline::note_why("meter probe".to_owned());
+            }
             CARD_PASSES[0].fetch_add(20, Ordering::Relaxed);
             second(&mut meter, hwnd, 10, Duration::from_secs(5));
             let first: Vec<String> = std::mem::take(&mut *lines.lock().unwrap());
+            #[cfg(feature = "diagnostics")]
+            assert!(
+                first.iter().any(|l| l.contains("draws dropped without a host pipeline: 0.5 a frame, meter probe")),
+                "expected both batches of ten drops over all 40 frames: {first:#?}"
+            );
             for (prefix, want) in [
                 ("command allocators a frame:", "held nothing 10.0"),
                 ("host objects made a frame: 10.0", "probe at host.rs"),
@@ -23663,6 +23672,8 @@ mod meter_tests {
         let lines = lines.lock().unwrap();
         let allocators = line(&lines, "command allocators a frame:");
         assert!(allocators.contains("held nothing 10.0"), "{allocators}");
+        #[cfg(feature = "diagnostics")]
+        assert!(!lines.iter().any(|l| l.contains("meter probe")));
     }
 }
 
@@ -27090,8 +27101,8 @@ impl MeterReport {
         #[cfg(feature = "diagnostics")]
         tracing::debug!(
             "write-watch askings of a millisecond or more: {:.1} a frame, {:.1} ms a frame; the longest asking {:.1} ms",
-            self.slow[0] as f64 / frames,
-            self.slow[1] as f64 / 1e3 / frames,
+            self.slow[0] as f64 / line_frames,
+            self.slow[1] as f64 / 1e3 / line_frames,
             self.slow[2] as f64 / 1e3
         );
         {
@@ -27230,8 +27241,10 @@ impl MeterReport {
             }
             for (why, n) in self.drops.iter().take(40) {
                 tracing::debug!(
+                    count = *n,
+                    report_frames = line_frames as u64,
                     "draws dropped without a host pipeline: {:.1} a frame, {why}",
-                    *n as f64 / frames
+                    *n as f64 / line_frames
                 );
             }
         }
