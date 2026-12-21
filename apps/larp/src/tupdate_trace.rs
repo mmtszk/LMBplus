@@ -1069,6 +1069,13 @@ impl Report {
             for entry in &shard.entries {
                 match entry.read() {
                     Ok(Some((key, totals))) => {
+                        if exit && key == (WAIT | 0x0221_c3bd) {
+                            tracing::info!(
+                                tid,
+                                parks = totals.calls,
+                                "T_update: observed dependency worker"
+                            );
+                        }
                         let (all, main) = rows.entry(key & !UNWRAPPED).or_default();
                         all.merge(totals);
                         if tid == main_tid {

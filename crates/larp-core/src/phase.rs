@@ -195,6 +195,38 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+// The subrender slots are process-local ordinals, not OS thread IDs. Log
+// each observed operation once per thread to join the optional phase trace
+// with external per-thread CPU counters. Threads may serve multiple roles.
+#[derive(Clone, Copy, Debug)]
+enum Activity {
+    Update,
+    Phases,
+    Subrender,
+    Submit,
+    HostSubmit,
+    Present,
+}
+
+#[cfg(any(windows, test))]
+fn first_activity(seen: &Cell<u8>, activity: Activity) -> bool {
+    let bit = 1u8 << (activity as u8);
+    seen.replace(seen.get() | bit) & bit == 0
+}
+
+#[cfg(windows)]
+fn observe(activity: Activity) {
+    thread_local! { static SEEN: Cell<u8> = const { Cell::new(0) }; }
+    if SEEN.with(|seen| first_activity(seen, activity)) {
+        // SAFETY: returns the identifier of the calling Windows thread.
+        let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        tracing::info!(tid, ?activity, "phase: observed thread");
+    }
+}
+
+#[cfg(not(windows))]
+fn observe(_: Activity) {}
+
 /// Enable process-wide render phase tracking before the title starts.
 pub fn enable_run_phases_tracking() {
     TRACK_RUN_PHASES.store(true, Ordering::Relaxed);
@@ -224,6 +256,7 @@ pub fn tick_begin(reflex_sleep_us: u64) {
     if !enabled() {
         return;
     }
+    observe(Activity::Update);
     let t = now_us();
     if let Some(m) = STATE.get() {
         let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -284,6 +317,7 @@ pub fn run_phases_enter() {
     if !enabled() {
         return;
     }
+    observe(Activity::Phases);
     let t = now_us();
     if let Some(m) = STATE.get() {
         let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -328,6 +362,7 @@ pub fn subrender_task(tid: u64, start_us: u64, end_us: u64, phase_vtable_rva: us
     if !enabled() {
         return;
     }
+    observe(Activity::Subrender);
     let dur = end_us.saturating_sub(start_us);
     let (role, wait) = SUBRENDER_ROLE.get();
     if let Some(m) = STATE.get() {
@@ -378,6 +413,7 @@ pub fn submit_begin() {
     if !enabled() {
         return;
     }
+    observe(Activity::Submit);
     let t = now_us();
     if let Some(m) = STATE.get() {
         let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -389,6 +425,7 @@ pub fn host_submit_done(start_us: u64, end_us: u64) {
     if !enabled() {
         return;
     }
+    observe(Activity::HostSubmit);
     let dur = end_us.saturating_sub(start_us);
     if let Some(m) = STATE.get() {
         let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -419,6 +456,7 @@ pub fn present_begin() {
     if !enabled() {
         return;
     }
+    observe(Activity::Present);
     let t = now_us();
     if let Some(m) = STATE.get() {
         let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -727,6 +765,15 @@ pub fn parity_finish_frame() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_reports_are_once_per_operation_and_per_thread() {
+        let seen = Cell::new(0);
+        assert!(first_activity(&seen, Activity::Update));
+        assert!(first_activity(&seen, Activity::Present));
+        assert!(!first_activity(&seen, Activity::Update));
+        assert!(first_activity(&Cell::new(0), Activity::Update));
+    }
 
     #[test]
     fn in_run_phases_tracks_nesting_cross_thread_isolation_and_thread_exit_cleanup() {
