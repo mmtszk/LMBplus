@@ -1616,6 +1616,31 @@ static SHAPE_PAGES: [std::sync::OnceLock<Box<[std::sync::OnceLock<Shape>]>>; SHA
     [const { std::sync::OnceLock::new() }; SHAPES / SHAPE_PAGE];
 const SHAPE_PAGE: usize = 1 << 10;
 
+fn shape_storage_bytes(shapes: usize) -> usize {
+    shapes.div_ceil(SHAPE_PAGE) * SHAPE_PAGE * size_of::<std::sync::OnceLock<Shape>>()
+}
+
+/// A point sample for the existing memory report. Count allocated array
+/// storage separately from map entries, without iterating or blocking writers.
+pub(crate) fn report_view_storage() {
+    let Ok(views) = VIEWS.try_read() else { return };
+    let entries = views.list.len();
+    let free = views.free.len();
+    let ownerless = views.ownerless.len();
+    let shapes = views.shapes;
+    let list_bytes = views.list.capacity() * size_of::<(View, u32)>();
+    let indexed = views.index.len();
+    let index_capacity = views.index.capacity();
+    let resources = views.by_resource.len();
+    drop(views);
+    tracing::info!(
+        target: "vram_telemetry",
+        entries, free, ownerless, indexed, index_capacity, resources, shapes,
+        list_bytes, shape_bytes = shape_storage_bytes(shapes),
+        "descriptor_view_storage"
+    );
+}
+
 /// The shape numbered `n`.
 fn shape_at(n: usize) -> Option<&'static Shape> {
     SHAPE_PAGES.get(n / SHAPE_PAGE)?.get()?.get(n % SHAPE_PAGE)?.get()
@@ -4052,6 +4077,16 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::{normalize_placed_desc, shape_of};
+
+    #[test]
+    fn shape_storage_reports_only_allocated_pages() {
+        let page = super::SHAPE_PAGE;
+        let bytes = page * size_of::<std::sync::OnceLock<super::Shape>>();
+        assert_eq!(super::shape_storage_bytes(0), 0);
+        assert_eq!(super::shape_storage_bytes(1), bytes);
+        assert_eq!(super::shape_storage_bytes(page), bytes);
+        assert_eq!(super::shape_storage_bytes(page + 1), 2 * bytes);
+    }
 
     #[test]
     fn normalize_placed_desc_preserves_tex1d_array_srv_min_lod_clamp() {
