@@ -19,6 +19,9 @@
 //! - `clock <at_sec> <h> <m> <s>`               scheduled zone clock change
 //! - `weather <name_or_hash>`                   sets zone weather at t=0 (JOAAT name or u32/0x hash)
 //! - `weather <at_sec> <name_or_hash>`          scheduled zone weather change
+//!
+//! `LARP_BENCH_LOCK_CONDITIONS=1` holds the requested weather until cleanup
+//! and keeps the clock in the requested minute, including during settle.
 //! - `point <t_sec> <x> <y> <z> <pitch> <yaw>`  camera keyframe (`p` shorthand alias also accepted)
 
 use std::cmp::Reverse;
@@ -47,6 +50,9 @@ const CLEAR_FOCUS: Native = Native { rva: 0x445C750, cells: 0 };
 const FREEZE_ENTITY_POSITION: Native = Native { rva: 0x3C08A00, cells: 3 };
 const SET_CLOCK_TIME: Native = Native { rva: 0x3CD69A0, cells: 4 };
 const SET_WEATHER_TYPE: Native = Native { rva: 0x3E920D0, cells: 7 };
+// Matched to CLEAR_WEATHER_TYPE_PERSIST by the command table for the
+// same 1.0.2.1 image checked by spawn_spot::install.
+const CLEAR_WEATHER_TYPE_PERSIST: Native = Native { rva: 0x3E83470, cells: 0 };
 const GET_FINAL_RENDERED_CAM_COORD: Native = Native { rva: 0x3CD2F10, cells: 0 };
 const GET_FRAME_COUNT: Native = Native { rva: 0x3E85700, cells: 0 };
 const GET_ID_OF_THIS_THREAD: Native = Native { rva: 0x4468FF0, cells: 0 };
@@ -798,6 +804,8 @@ struct State {
     all_frames: Vec<f32>,
     clock_done: usize,
     weather_done: usize,
+    lock_conditions: bool,
+    weather_held: bool,
     election: Election,
     election_started: Option<Instant>,
     owner: Option<u32>,
@@ -836,6 +844,8 @@ impl State {
             all_frames: Vec::new(),
             clock_done: 0,
             weather_done: 0,
+            lock_conditions: false,
+            weather_held: false,
             election: Election::default(),
             election_started: None,
             owner: None,
@@ -933,7 +943,9 @@ pub fn init() {
                 fixed_dt = ?route.fixed_dt,
                 "bench_route: loaded"
             );
-            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State::new(route));
+            let mut state = State::new(route);
+            state.lock_conditions = std::env::var("LARP_BENCH_LOCK_CONDITIONS").as_deref() == Ok("1");
+            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
             qa_remote::set_route_state(qa_remote::ROUTE_WAIT_WORLD, 0, 1000, 0);
             ACTIVE.store(true, Ordering::Release);
         }
@@ -970,6 +982,9 @@ unsafe fn release_camera(base: usize, s: &mut State) {
 
 unsafe fn cleanup_camera_and_ped(base: usize, s: &mut State) {
     if base != 0 {
+        if std::mem::take(&mut s.weather_held) {
+            let _ = unsafe { call_native(base, CLEAR_WEATHER_TYPE_PERSIST, &[]) };
+        }
         let _ = unsafe { call_native(base, RENDER_SCRIPT_CAMS, &[0, 0, 0, 1, 0, 0]) };
         unsafe { release_camera(base, s) };
         let _ = unsafe { call_native(base, CLEAR_FOCUS, &[]) };
@@ -1024,8 +1039,27 @@ pub fn on_script_tick(base: usize) {
     }
 }
 
+fn weather_args(hash: u32, hold: bool) -> [u64; 7] {
+    // The title takes (weather, now, persist, blend, seconds, flags, flag).
+    // Match the weather runtime's immediate hold. Keep the old blend for
+    // routes that intentionally let the clock and weather run.
+    [u64::from(hash), 1, u64::from(hold), u64::from(!hold), float_bits(0.0), 0, 0]
+}
+
+fn clock_drifted(ev: &ClockEvent, current: [i32; 3]) -> bool {
+    ev.hour as i32 != current[0] || ev.minute as i32 != current[1]
+}
+
 unsafe fn apply_conditions(base: usize, s: &mut State, zone: usize, t: f32) {
     let z = &s.route.zones[zone];
+    if s.lock_conditions && s.clock_done > 0
+        && let Some(hms) = crate::spawn_spot::read_weather_globals().and_then(|w| w.clock_hms)
+        && clock_drifted(&z.clock[s.clock_done - 1], hms)
+    {
+        // Reapply only the most recent event. The normal event loop also
+        // consumes a scheduled time change that falls on this same tick.
+        s.clock_done -= 1;
+    }
     while let Some(ev) = z.clock.get(s.clock_done) {
         if ev.at_sec > t {
             break;
@@ -1045,13 +1079,10 @@ unsafe fn apply_conditions(base: usize, s: &mut State, zone: usize, t: f32) {
             break;
         }
         if ev.hash != 0 {
-            let _ = unsafe {
-                call_native(
-                    base,
-                    SET_WEATHER_TYPE,
-                    &[u64::from(ev.hash), 1, 0, 1, float_bits(0.0), 0, 0],
-                )
-            };
+            let args = weather_args(ev.hash, s.lock_conditions);
+            let ok = unsafe { call_native(base, SET_WEATHER_TYPE, &args) }.is_some();
+            s.weather_held |= ok && s.lock_conditions;
+            tracing::info!(hash = ev.hash, hold = s.lock_conditions, ok, "bench_route: weather command");
         }
         s.weather_done += 1;
     }
@@ -1432,6 +1463,9 @@ unsafe fn step_locked(base: usize) {
             settle_frames,
             settle_sec,
         } => {
+            if s.lock_conditions {
+                unsafe { apply_conditions(base, s, zone, 0.0) };
+            }
             let first = s.route.zones[zone].points[0];
             let p0 = [first[1], first[2], first[3]];
             let velocity = unsafe { place_camera(base, s, p0, first[4], first[5], 0.0) };
@@ -1645,6 +1679,17 @@ mod tests {
         assert!(parse_route("point 0 1 2 3 0 0\n").is_err());
         assert!(parse_route("zone a\npoint 5 0 0 0 0 0\npoint 2 1 1 1 0 0\n").is_err());
         assert!(parse_route("fixed_dt 0\nzone a\npoint 0 0 0 0 0 0\npoint 1 1 0 0 0 0\n").is_err());
+    }
+
+    #[test]
+    fn locked_conditions_hold_instead_of_starting_a_zero_duration_blend() {
+        let rain = larp_weather::brain::hash::RAIN;
+        assert_eq!(weather_args(rain, true), [u64::from(rain), 1, 1, 0, 0, 0, 0]);
+        assert_eq!(weather_args(rain, false), [u64::from(rain), 1, 0, 1, 0, 0, 0]);
+        let ev = ClockEvent { at_sec: 1.0, hour: 23, minute: 59, second: 0 };
+        assert!(!clock_drifted(&ev, [23, 59, 58]));
+        assert!(clock_drifted(&ev, [0, 0, 0]));
+        assert!(clock_drifted(&ev, [23, 0, 0]));
     }
 
     #[test]

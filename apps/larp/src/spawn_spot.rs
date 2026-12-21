@@ -389,7 +389,7 @@ pub fn install(blake3_hex: &str, base: usize, deferred_mods: &crate::mods::Defer
     larp_gpu::bug_bundle::set_spawn_spot_provider(capture_for_bundle);
 }
 
-fn read_weather_globals() -> Option<WeatherState> {
+pub(crate) fn read_weather_globals() -> Option<WeatherState> {
     let &(g, base) = WEATHER_GLOBALS.get()?;
     if base == 0 {
         return None;
