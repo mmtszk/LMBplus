@@ -360,7 +360,7 @@ fn place(
         drop(heap);
         return Err(Fallback::Tag);
     }
-    let why = match zero_fill(host, &texture, layout) {
+    let why = match zero_fill(host, &texture, layout, clear) {
         Ok(()) => {
             crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
             return Ok((texture, size));
@@ -438,7 +438,21 @@ fn hold(texture: &ID3D12Resource, heap: &ID3D12Heap) -> windows::core::Result<()
     unsafe { texture.SetPrivateDataInterface(&KEY, heap) }
 }
 
-fn zero_fill(host: &crate::host::Host, texture: &ID3D12Resource, layout: u32) -> Result<(), InitError> {
+fn nonzero_clear(clear: Option<&[u32; 5]>) -> bool {
+    clear.is_some_and(|c| c[1..].iter().any(|&v| f32::from_bits(v) != 0.0))
+}
+
+fn zero_fill(
+    host: &crate::host::Host, texture: &ID3D12Resource, layout: u32, clear: Option<&[u32; 5]>,
+) -> Result<(), InitError> {
+    // Preserve the optimized color for future title clears. Initialization
+    // must write zero bits even when that color has nonzero alpha. Reuse
+    // the immutable copy source, falling back to an RTV clear under pressure.
+    let zeros = if nonzero_clear(clear) && crate::host::made_host().is_some_and(|h| std::ptr::eq(host, h)) {
+        crate::barriers::zero_texels()
+    } else {
+        None
+    };
     let mut init = INIT.lock().unwrap_or_else(|e| e.into_inner());
     if OFF.load(Ordering::Relaxed) {
         return Err(InitError::Off);
@@ -448,7 +462,7 @@ fn zero_fill(host: &crate::host::Host, texture: &ID3D12Resource, layout: u32) ->
         *init = Some(Init::new(&host.device).map_err(InitError::Failed)?);
     }
     let Some(ctx) = init.as_mut() else { return Err(InitError::Failed(E_POINTER.into())) };
-    match ctx.run(&host.device, texture, layout) {
+    match ctx.run(&host.device, texture, layout, zeros) {
         Ok(()) => Ok(()),
         Err(InitError::Failed(e)) => {
             if e.code() == DXGI_ERROR_DEVICE_REMOVED {
@@ -506,8 +520,10 @@ impl Init {
         }
     }
 
-    fn run(&mut self, device: &ID3D12Device, texture: &ID3D12Resource, layout: u32) -> Result<(), InitError> {
-        let list: ID3D12CommandList = self.record(device, texture, layout).map_err(InitError::Failed)?;
+    fn run(
+        &mut self, device: &ID3D12Device, texture: &ID3D12Resource, layout: u32, zeros: Option<&ID3D12Resource>,
+    ) -> Result<(), InitError> {
+        let list: ID3D12CommandList = self.record(device, texture, layout, zeros).map_err(InitError::Failed)?;
         unsafe { self.queue.ExecuteCommandLists(&[Some(list)]) };
         self.value += 1;
         if unsafe { self.queue.Signal(&self.fence, self.value) }.is_err() {
@@ -539,35 +555,47 @@ impl Init {
         device: &ID3D12Device,
         texture: &ID3D12Resource,
         layout: u32,
+        zeros: Option<&ID3D12Resource>,
     ) -> windows::core::Result<ID3D12CommandList> {
         injected(Stage::Record)?;
         unsafe {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None::<&ID3D12PipelineState>)?;
             let desc = texture.GetDesc();
-            let slices = u32::from(desc.DepthOrArraySize);
+            let (sync, access, initial) = if zeros.is_some() {
+                (D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_DEST)
+            } else {
+                (D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_ACCESS_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET)
+            };
             barrier(
                 &self.list,
                 texture,
-                [D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_RENDER_TARGET],
-                [D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_RENDER_TARGET],
-                [D3D12_BARRIER_LAYOUT_UNDEFINED, D3D12_BARRIER_LAYOUT_RENDER_TARGET],
+                [D3D12_BARRIER_SYNC_NONE, sync],
+                [D3D12_BARRIER_ACCESS_NO_ACCESS, access],
+                [D3D12_BARRIER_LAYOUT_UNDEFINED, initial],
                 D3D12_TEXTURE_BARRIER_FLAG_DISCARD,
             );
-            let slot = self.rtv.GetCPUDescriptorHandleForHeapStart();
-            for mip in 0..mip_count(desc.Width, desc.Height, desc.MipLevels) {
-                let view = target_view(desc.Format, mip, slices);
-                device.CreateRenderTargetView(texture, Some(&raw const view), slot);
-                self.list.ClearRenderTargetView(slot, &[0.0; 4], None);
+            if let Some(zeros) = zeros {
+                if !crate::barriers::copy_zeros_fallback(&self.list, texture, &desc, crate::barriers::WHOLE, zeros) {
+                    return Err(windows::Win32::Foundation::E_FAIL.into());
+                }
+            } else {
+                let slices = u32::from(desc.DepthOrArraySize);
+                let slot = self.rtv.GetCPUDescriptorHandleForHeapStart();
+                for mip in 0..mip_count(desc.Width, desc.Height, desc.MipLevels) {
+                    let view = target_view(desc.Format, mip, slices);
+                    device.CreateRenderTargetView(texture, Some(&raw const view), slot);
+                    self.list.ClearRenderTargetView(slot, &[0.0; 4], None);
+                }
             }
             let to = D3D12_BARRIER_LAYOUT(layout as i32);
-            if to != D3D12_BARRIER_LAYOUT_RENDER_TARGET {
+            if to != initial {
                 barrier(
                     &self.list,
                     texture,
-                    [D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_NONE],
-                    [D3D12_BARRIER_ACCESS_RENDER_TARGET, D3D12_BARRIER_ACCESS_NO_ACCESS],
-                    [D3D12_BARRIER_LAYOUT_RENDER_TARGET, to],
+                    [sync, D3D12_BARRIER_SYNC_NONE],
+                    [access, D3D12_BARRIER_ACCESS_NO_ACCESS],
+                    [initial, to],
                     D3D12_TEXTURE_BARRIER_FLAG_NONE,
                 );
             }
@@ -684,6 +712,15 @@ mod tests {
 
     fn gone() -> Vec<&'static str> {
         std::mem::take(&mut *GONE.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    #[test]
+    fn zero_fill_distinguishes_the_format_word_from_nonzero_channels() {
+        let f = DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32;
+        assert!(!nonzero_clear(None));
+        assert!(!nonzero_clear(Some(&[f, 0, 0, 0, (-0.0f32).to_bits()])));
+        assert!(nonzero_clear(Some(&[f, 0, 0, 0, 1.0f32.to_bits()])));
+        assert!(nonzero_clear(Some(&[f, 0.5f32.to_bits(), 0, 0, 0])));
     }
 
     pub(super) fn desc(format: DXGI_FORMAT, flags: D3D12_RESOURCE_FLAGS, width: u64, height: u32, slices: u16, mips: u16) -> D3D12_RESOURCE_DESC1 {
@@ -1004,6 +1041,14 @@ mod hw_tests {
         for layout in DIRECT_LAYOUTS {
             all.push(Case { what: format!("layout {layout:?}"), desc: desc(DXGI_FORMAT_R8G8B8A8_UNORM, RT | UAV, 96, 64, 2, 0), layout, clear: None, casts: vec![] });
         }
+        // The last 64 rows require a second copy from the shared 8 MiB buffer.
+        all.push(Case {
+            what: "sRGB opaque black, two copy regions".into(),
+            desc: desc(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, RT, 2048, 1088, 1, 1),
+            layout: D3D12_BARRIER_LAYOUT_COPY_DEST,
+            clear: Some([DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0 as u32, 0, 0, 0, 1.0f32.to_bits()]),
+            casts: vec![],
+        });
         if castable {
             all.push(Case {
                 what: "castable to sRGB".into(),
@@ -1128,7 +1173,7 @@ mod hw_tests {
                     }
                 }
             }
-            buffer.Unmap(0, None);
+            buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
             bad.map_or(Ok(()), Err)
         }
     }
@@ -1215,12 +1260,23 @@ mod hw_tests {
         let card = textures_on_card();
         let mut failures = Vec::new();
         let all = cases(castable);
+        let messages = debug.then(|| host.device.cast::<ID3D12InfoQueue>().expect("debug queue"));
         for case in &all {
             let was = counts();
+            // The later test-only fill with ones deliberately differs from
+            // the optimized color. Check the actual initialization in isolation.
+            let check = messages.as_ref().filter(|_| nonzero_clear(case.clear.as_ref()));
+            let before = check.map(|q| unsafe { q.GetNumStoredMessages() });
             let Some(texture) = attempt(host, device, &case.desc, case.layout.0 as u32, case.clear.as_ref(), &case.casts, false) else {
                 failures.push(format!("{}: not placed", case.what));
                 continue;
             };
+            if let (Some(q), Some(before)) = (check, before) {
+                let after = unsafe { q.GetNumStoredMessages() };
+                if after != before {
+                    failures.push(format!("{}: new debug messages during initialization", case.what));
+                }
+            }
             let now = counts();
             assert_eq!(now.placed, was.placed + 1, "{}", case.what);
             let bytes = now.heap_bytes - was.heap_bytes;
@@ -1233,7 +1289,7 @@ mod hw_tests {
                 fill_with_ones(host, &queue, &texture, case.layout);
                 if let Err(e) = read_all(host, &queue, &texture, case.layout, 0xff) {
                     failures.push(format!("{}: filling with ones missed bytes, so the zero fill is not tested there, {e}", case.what));
-                } else if let Err(e) = zero_fill(host, &texture, case.layout.0 as u32) {
+                } else if let Err(e) = zero_fill(host, &texture, case.layout.0 as u32, case.clear.as_ref()) {
                     if matches!(e, InitError::Parked) {
                         eprintln!("{}: the second zero fill did not finish; ending the test process with its work in flight", case.what);
                         std::process::exit(101);
@@ -1284,7 +1340,7 @@ mod hw_tests {
         }
         assert_eq!(host.log_messages(), None, "the D3D12 debug layer reported an error");
         if debug {
-            eprintln!("placed render targets: debug layer and GPU-based validation clean");
+            eprintln!("placed render targets: no debug layer or GPU-based validation errors");
         }
     }
 

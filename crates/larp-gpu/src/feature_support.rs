@@ -61,6 +61,24 @@ unsafe fn check(device: &ID3D12Device, feature: D3D12_FEATURE, data: *mut c_void
     }
 }
 
+// D3D12MA can be built with Windows headers older than the runtime.
+// SAFETY: this is the single definition of the allocator's private C callback.
+// The allocator owns the device and supplies the matching feature data and size.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn larp_d3d12ma_check_feature(
+    device: *mut c_void,
+    feature: D3D12_FEATURE,
+    data: *mut c_void,
+    size: u32,
+) -> HRESULT {
+    // SAFETY: the allocator holds its device throughout this synchronous call.
+    let Some(device) = (unsafe { ID3D12Device::from_raw_borrowed(&device) }) else {
+        return windows::Win32::Foundation::E_POINTER;
+    };
+    // SAFETY: the allocator passes the same buffer it would pass to D3D12 directly.
+    unsafe { check(device, feature, data, size) }.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,6 +87,23 @@ mod tests {
     fn device16_feature_query_matches_the_620_abi() {
         assert_eq!(std::mem::offset_of!(CapabilitiesVtbl, check), 103 * size_of::<usize>());
         assert_eq!(SDK_VERSION, 620);
+    }
+
+    #[test]
+    fn allocator_callback_rejects_a_missing_device() {
+        use windows::Win32::Foundation::E_POINTER;
+        use windows::Win32::Graphics::Direct3D12::{D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS};
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+        // SAFETY: a null device must fail before touching the supplied feature buffer.
+        let hr = unsafe {
+            larp_d3d12ma_check_feature(
+                std::ptr::null_mut(),
+                D3D12_FEATURE_D3D12_OPTIONS,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+        };
+        assert_eq!(hr, E_POINTER);
     }
 
     #[test]

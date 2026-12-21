@@ -2,6 +2,10 @@
 
 `D3D12MemAlloc.h` and `D3D12MemAlloc.cpp` are AMD's D3D12 Memory Allocator 3.3.0 as released, with the changes below. Each one is marked `larp:` in the code, except `AllocateDenser` (below), which is found by its name. `shim.cpp` is ours and is not part of the release. To update the allocator, take the new release and apply these changes again.
 
+## Versioned feature queries with older Windows headers
+
+When the build headers lack Device16, `AllocatorPimpl::CheckFeatureSupport` delegates to the same runtime feature query as the Rust renderer. The device remains borrowed. An older runtime can still use the legacy call. Builds with Device16 headers retain the allocator's own path.
+
 ## TLSF lookup misses start at the end of the lists
 
 `BlockMetadata_TLSF::CreateAllocationRequest` initializes both list indices to `m_ListsCount`. A failed lookup leaves the index untouched. When the larger-bucket lookup misses, only the request's own bucket can fit, and the allocator has already walked it and checked the tail. The fallback walk then ends regardless of `LARP_TEXHEAP_FAST_SEARCH`.

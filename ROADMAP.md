@@ -1,6 +1,6 @@
 # LMBplus roadmap
 
-**Status on 21 December 2026** · [Project overview](README.md) · [Change history](CHANGELOG.md)
+**Status on 22 December 2026** · [Project overview](README.md) · [Change history](CHANGELOG.md)
 
 The local Zen 5 build reaches gameplay. The next milestone is a reproducible release candidate with a measured memory advantage, consistent tail latency and a documented compatibility boundary. Priority reflects the risk to that milestone.
 
@@ -14,12 +14,12 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Investigate the 160.48 ms frame and repeat both full routes with stable display state and foreground focus. See the [event timeline and results](#display-wake-and-frame-pacing). Capture a scheduler trace if the stall recurs.
 - [x] Test the [three built-in PSOs](#three-built-in-psos) without the two local additions. Verify first-use readiness on D3D12 and compare two pairs of five-scene runs in opposite orders.
 - [x] Run [short release validation](#short-release-validation) for F10, frame generation, RT captures and D3D12 warnings. Fix the overlay errors exposed by the direct queue test.
+- [x] Trace warnings 820, 989 and 1356 and validate the [D3D12 fixes](#d3d12-warning-investigation) on the street and night route.
 
 ### Next tasks in priority order
 
-- [ ] **P0 - Explain transient frame generation pauses.** Reproduce the startup interval with Auto and 2x, with and without the menu. Correlate `dlssfg.rs` calls to `invalidate_inputs` and `peek_submitted_for_watchdog` with RR input validity and presentation timestamps. Check whether each pause is expected and whether generation resumes without a reset.
-- [ ] **P0 - Attribute the remaining D3D12 warnings.** Use the [short validation results](#short-release-validation) to trace clear targets, feature queries and barrier submissions. Require zero validation errors in the isolated overlay and gameplay checks.
-- [ ] **P1 - Trace the remaining mesh omissions.** Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
+- [ ] **P0 - Check the remaining D3D12 warnings.** Compare sRGB and linear view formats in `list.rs::clear_rtv` with the actual creation descriptors. For 1356, trace mixed submissions in `host.rs::send_groups` without removing layout transitions or signals. Recheck 989 when changing NVIDIA runtimes. Repeat the checks with the release profile and monitor the cost of copying zeros on large targets.
+- [ ] **P1 - Trace the remaining mesh omissions.** Use `draw.rs::note_dropped` to recheck the [street omissions](#d3d12-warning-investigation) before promoting the candidate. Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
 - [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
 - [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
 
@@ -58,15 +58,36 @@ The launcher totals include a nested child test. Counting only top-level summari
 On the RTX 5090, the isolated overlay test with the Debug Layer initially reported 19 resource binding errors (538) and two transition errors (527). The atlas and glass textures now enter the combined shader read state used by the shared descriptor table. Matching the ten-bit tile's optimized clear to its transparent clear removed ten warnings (820) in this test. The final queue report contained zero errors and zero warnings. All 86 selected GPU tests and 72 UI tests passed.
 
 - **Live controls.** Four F10 open/close cycles passed across three B33 sessions, including one at 2x. Win32 sent keys to the focused game. The settings inbox applied temporary FG requests. With Auto starting off, 2x required a restart. Starting with Auto at 2x or explicitly selecting native NGX allowed live changes. Each response was checked over 60 consecutive frames. A control without F10 also dropped to one presentation per frame for 1.74 s during startup (`paused_no_inputs`). Rendering continued. Physical input and clicking FG controls remain manual checks.
-- **B34 retest.** The packaged Zen 5 build reached gameplay via the startup script, passed F10 and reproduced the Auto restart requirement. In a separate native NGX profile, enabling 2x took 116 ms and disabling it took 83 ms. F10 passed in both states. Both sessions exited normally with the Debug Layer and DRED enabled, zero validation errors and no device removal. The native run recorded 81 warnings with ID 989, including 27 near enabling FG and one near disabling it. Trace these calls during resets as well as startup. The caller remains unknown.
+- **B34 retest.** The packaged Zen 5 build reached gameplay via the startup script, passed F10 and reproduced the Auto restart requirement. In a separate native NGX profile, enabling 2x took 116 ms and disabling it took 83 ms. F10 passed in both states. Both sessions exited normally with the Debug Layer and DRED enabled, zero validation errors and no device removal. The native run recorded 81 warnings with ID 989, including 27 near enabling FG and one near disabling it. The later investigation identified startup callers. Reset-specific calls were not traced.
 - **RT images.** B31 and B33 produced 11 paired captures across four scenes at 3440 x 1440, with 2000 x 832 rendering, HDR and RR enabled and FG disabled. The wall shadow region had a mean absolute luma difference of 4.45/255 and the same mean edge strength (6.48). Water reached 10.62/255. Motion and lighting differ between runs. Still images cannot establish temporal stability or isolate RT.
 - **Gameplay validation.** B33 completed five scenes with the Debug Layer and DRED, 4,350 moving frames, zero telemetry gaps, zero validation errors and no device removal. The archived B14 run used the same route with different settings. The rates below use moving frames only (4,406 on B14). Log timestamps approximate the source frame.
 
-| ID | Total B14 / B33 | Per 1,000 moving frames B14 / B33 | Next trace |
+| ID | Total B14 / B33 | Per 1,000 moving frames B14 / B33 | Original investigation plan |
 | --- | ---: | ---: | --- |
 | 820 | 40 / 45 | 3.86 / 4.60 | Match optimized colors in `resource.rs` to actual colors in `barriers.rs::clear_range_cached` and its fallback. The gameplay mismatch differs from the missing overlay clear. |
 | 989 | 53 / 53 | 0 / 0 | All occurred during the startup phase of these two route runs. Identify the caller of the legacy feature query before changing the fallback in `feature_support.rs::check`. |
 | 1356 | 8,234 / 6,098 | 466.41 / 503.22 | Trace barrier-only lists from `host.rs::prelude` through submission. Preserve synchronization and queue ordering. |
+
+### D3D12 warning investigation
+
+The two-scene check ran on the RTX 5090 with the Debug Layer and DRED, the same control inputs, profile and initial cache, 3440 x 1440 output, 2000 x 832 rendering, RR on and FG off. Counts cover each whole session, including loading. The first two builds used temporary call stack instrumentation. Frame counts cover camera motion only. All six runs reached both scenes and exited normally without device removal, validation errors or gaps in moving-frame telemetry.
+
+| Build | Moving frames | 820 | 989 | 1356 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline with tracing | 1,963 | 33 | 53 | 5,981 |
+| Versioned allocator queries with tracing | 2,038 | 33 | 48 | 6,131 |
+| Zero initialization and single replay removal | 1,993 | 4 | 39 | 32 |
+| Final candidate, including groups of replayed waits | 1,949 | 1 | 39 | 18 |
+| RC1 source, direct command tracing | 1,990 | 32 | 44 | 6,140 |
+| Final candidate, direct command tracing | 2,053 | 4 | 39 | 18 |
+
+- **820.** In the traced baseline, 30 warnings came from zeroing placed render targets and three from title clears. `placedrt.rs` now copies zeros from the shared 8 MiB buffer when the optimized color has nonzero channels. The original RTV clear remains available if the buffer cannot be obtained. A hardware test checked 33 cases, including arrays, mip chains and a target spanning two copies. Its separate test fills intentionally use different colors. The initialization check isolates messages from these later writes.
+- **989.** Five calls in `D3D12MA::AllocatorPimpl::Init` used legacy feature checks with older build headers. They now use `feature_support.rs` to query the runtime. In the traced retest all 48 remaining calls were inside NVIDIA DLLs (38 RR, nine SR and one FG). Library activity varied between sessions. Only the five allocator calls are directly attributable to the fix.
+- **1356.** The graphics path skips a submission's command lists only if they consist entirely of synthetic global waits with no other work or instrumentation. Queue waits and signals still run. The decision uses the [ExecuteCommandLists scope defined by Microsoft](https://microsoft.github.io/DirectX-Specs/d3d/D3D12EnhancedBarriers.html). The moving sections logged 805 warnings on the first baseline and zero in both final candidate sessions.
+
+The last two runs used `LARP_TRACE_DIRECT_DROPS=1` without stack instrumentation. Warnings across the three IDs fell from 6,216 to 61 (99.02% fewer). During camera motion, ID 1356 fell from 819 to zero. RC1 skipped one mesh command at night (`8f0f8ded`). The candidate skipped six on the daytime street (`7b3dc0e7` twice and `ea51693b` four times). All seven had reason `being_made`. The differing keys and a single pair leave the cause of the increase unresolved. The first run of the final candidate recorded nine omissions in motion. The intermediate single-wait version recorded 52 during a transition and none in motion. Direct command omissions are tracked separately from validation messages and missed benchmark frames.
+
+The checks used optimized x64 development builds with validation enabled. They do not measure release FPS, long-session stability, or the effect on other adapters. No validation messages were suppressed.
 
 ### Deferred checks
 

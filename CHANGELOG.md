@@ -2,6 +2,12 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## Unreleased - D3D12 warnings
+
+- Use versioned feature checks for the texture allocator when the build headers lack Device16.
+- Preserve the optimized clear color of placed targets while initializing their contents to zero.
+- Skip isolated replays of global waits on the graphics queue while preserving fence signals, mixed command lists and timestamp instrumentation.
+
 ## 2026-12-21 - D3D12 overlay
 
 - Corrected the shader read states of glyph and glass textures used by the overlay. The ten-bit surface now declares the same transparent color used for clearing it.

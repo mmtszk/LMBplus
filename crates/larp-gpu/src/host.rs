@@ -15423,12 +15423,12 @@ impl Host {
         let mut signalled_work = Vec::new();
         let mut t4_packets = Vec::new();
         let mut uber_card_writes = Vec::new();
-        self.prepare_submission_lists(
+        let replay_waits = self.prepare_submission_lists(
             runs, stages, &mut batch, &mut settled, this_submission, queue, own, late,
             &mut lists, &mut noted, &mut firsts, &mut ends, &mut groups_of, &mut budget_primes,
             &mut signalled_work, &mut t4_packets, &mut uber_card_writes,
         );
-        let runs_end = lists.len();
+        let mut runs_end = lists.len();
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
         // host texture's layouts are as the lists leave them.
@@ -15518,6 +15518,20 @@ impl Host {
         }
         if late {
             stages.to(crate::submitzones::Place::Execute);
+            // Replayed waits contain only sync_on's ALL/COMMON global barrier.
+            // There are no accesses to order in an ExecuteCommandLists scope
+            // containing only those waits. Keep cross-queue waits, copies owed,
+            // the fence signal and its lifetime tracking on the normal path.
+            if replay_waits != 0
+                && should_skip_replay_waits(
+                    queue, replay_waits, lists.len(), gfx_batch.len(), &ends,
+                    own || !t4_packets.is_empty() || card.is_some() || compaction.is_some(),
+                    crate::cardzones::times() || larp_tracy::ON,
+                )
+            {
+                lists.clear();
+                runs_end = 0;
+            }
             let signalled = self.send_late_submission(
                 submitted, runs, queue, own, &mut lists, &mut gfx_batch, &mut ends,
                 &firsts, runs_end, &t4_packets, touch.as_ref(), card.as_ref(), compaction.is_some(),
@@ -15959,6 +15973,8 @@ impl Host {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
+    // Count only synthetic global waits. Check the final submission after
+    // every copy, prelude, title list and compaction command has been added.
     fn prepare_submission_lists<'a>(
         &self, runs: &[&'a HostList], stages: &mut slow_submit::Stages, batch: &mut Batch,
         settled: &mut std::time::Duration, this_submission: u64, queue: usize, own: bool, late: bool,
@@ -15966,7 +15982,8 @@ impl Host {
         ends: &mut Vec<usize>, groups_of: &mut Vec<usize>, budget_primes: &mut Vec<&'a HostList>,
         signalled_work: &mut Vec<AfterSignal>, t4_packets: &mut Vec<(usize, usize, std::sync::Arc<crate::t4::Packet>)>,
         uber_card_writes: &mut Vec<(u64, u64)>,
-    ) {
+    ) -> usize {
+        let mut replay_waits = 0;
         let any_waits = PLANNED.with(|p| p.borrow().values().any(|v| matches!(v, Planned::Wait(..))));
         for (i, list) in runs.iter().enumerate() {
             stages.to(crate::submitzones::Place::Steps);
@@ -16007,6 +16024,7 @@ impl Host {
                 && repeat.syncs
                 && let Some(sync) = self.sync_list(this_submission)
             {
+                replay_waits += 1;
                 lists.push(Some(sync));
             }
             if let Some(prelude) = list.prelude(noted) {
@@ -16075,6 +16093,7 @@ impl Host {
                 batch.texture_scope.clear();
             }
         }
+        replay_waits
     }
 
     #[inline(never)]
@@ -26630,9 +26649,38 @@ fn submission_marks(mut marks: Vec<u64>, fence: u64, split: bool) -> (u64, Vec<u
     (upload_mark, marks)
 }
 
+// Only synthetic wait lists qualify. Even a draw-free title list may change
+// resource layouts. Keep grouped signals and timestamp instrumentation intact.
+fn should_skip_replay_waits(
+    queue: usize, waits: usize, lists: usize, prefix: usize, ends: &[usize], auxiliary: bool, timestamps: bool,
+) -> bool {
+    queue == crate::queues::GRAPHICS
+        && waits != 0
+        && waits == lists
+        && prefix == 0
+        && ends.is_empty()
+        && !auxiliary
+        && !timestamps
+}
+
 #[cfg(test)]
 mod async_prelude_split_tests {
-    use super::{cut_after_prelude, submission_marks};
+    use super::{cut_after_prelude, should_skip_replay_waits, submission_marks};
+
+    #[test]
+    fn replay_wait_requires_an_isolated_graphics_submission() {
+        use crate::queues::{COMPUTE, GRAPHICS};
+        assert!(should_skip_replay_waits(GRAPHICS, 1, 1, 0, &[], false, false));
+        assert!(should_skip_replay_waits(GRAPHICS, 2, 2, 0, &[], false, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 0, 0, 0, &[], false, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 0, 1, 0, &[], false, false));
+        assert!(!should_skip_replay_waits(COMPUTE, 1, 1, 0, &[], false, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 1, 2, 0, &[], false, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 1, 1, 1, &[], false, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 1, 1, 0, &[0], false, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 1, 1, 0, &[], true, false));
+        assert!(!should_skip_replay_waits(GRAPHICS, 1, 1, 0, &[], false, true));
+    }
 
     fn groups<'a, T>(lists: &'a [T], ends: &[usize]) -> Vec<&'a [T]> {
         let mut start = 0;
