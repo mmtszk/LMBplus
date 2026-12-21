@@ -1223,12 +1223,8 @@ fn claim_and_migrate(lmb_path: &Path) {
     }
 }
 
-fn enforce_pipeline_flag(raw: Option<&str>) -> bool {
-    raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
-}
-
 fn should_enforce_pipeline(bench: bool, enforce_flag: Option<&str>) -> bool {
-    !bench || enforce_pipeline_flag(enforce_flag)
+    !bench || enforce_flag.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
 }
 
 fn apply_pipeline(
@@ -1249,7 +1245,7 @@ fn apply_pipeline(
         println!("settings       {line}");
     }
     larp_hle::settings::audit::arm(bench);
-    if bench && !enforce_pipeline {
+    if !enforce_pipeline {
         return;
     }
     let nr_override = boot::nr_override_dir();
@@ -1305,8 +1301,8 @@ fn menu_choices_with_probe(
             println!("settings       override: LARP_ACHIEVEMENTS={}", u8::from(ach_cfg.enabled));
         }
         larp_hle::achievements::set_config(ach_cfg);
-        let enforce_pipeline = enforce_pipeline_flag(std::env::var("LARP_ENFORCE_PIPELINE").ok().as_deref());
-        let plan = larp_hle::settings::lmb_config::build_startup_plan(&doc, bench && !enforce_pipeline);
+        let enforce_pipeline = should_enforce_pipeline(bench, std::env::var("LARP_ENFORCE_PIPELINE").ok().as_deref());
+        let plan = larp_hle::settings::lmb_config::build_startup_plan(&doc, !enforce_pipeline);
         // The launcher can already have exported an explicit override. Preserve
         // its ownership when the environment resolver correctly skips a duplicate.
         for (key, value) in &plan.overrides {
@@ -1433,11 +1429,14 @@ mod output_tests {
     #[test]
     fn bench_skips_pipeline_env_unless_larp_enforce_pipeline_is_set() {
         assert!(should_enforce_pipeline(false, None));
+        assert!(should_enforce_pipeline(false, Some("off")));
         assert!(!should_enforce_pipeline(true, None));
         assert!(!should_enforce_pipeline(true, Some("0")));
         assert!(!should_enforce_pipeline(true, Some("off")));
         assert!(should_enforce_pipeline(true, Some("1")));
         assert!(should_enforce_pipeline(true, Some("true")));
+        assert!(should_enforce_pipeline(true, Some(" On ")));
+        assert!(!should_enforce_pipeline(true, Some("unexpected")));
     }
 
     #[test]
