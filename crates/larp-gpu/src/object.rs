@@ -461,20 +461,28 @@ static REPORTED: [[AtomicBool; MAX_SLOTS]; KINDS.len()] =
 /// Logged once per slot, with the caller's offset in its module (the title
 /// image for title calls). Wrong for a slot that returns a value instead of
 /// an `HRESULT`.
+#[inline(never)]
 extern "system" fn missing<const KIND: usize, const SLOT: usize>() -> HRESULT {
     if !REPORTED[KIND][SLOT].swap(true, Ordering::Relaxed) {
-        tracing::warn!(
-            object = KINDS[KIND],
-            slot = format_args!("{:#x}", SLOT * 8),
-            caller = caller(),
-            "method: not implemented"
-        );
+        report_missing(KIND, SLOT);
     }
     E_NOTIMPL
 }
 
-/// The return address of whoever called our caller, as `+offset` into its
-/// module.
+// Hundreds of ABI entry points can share one tracing callsite. Keep both
+// frames so caller() still reports the code that invoked the vtable.
+#[cold]
+#[inline(never)]
+fn report_missing(kind: usize, slot: usize) {
+    tracing::warn!(
+        object = KINDS[kind],
+        slot = format_args!("{:#x}", slot * 8),
+        caller = caller(),
+        "method: not implemented"
+    );
+}
+
+/// The return address of the vtable call, as `+offset` into its module.
 #[inline(never)]
 fn caller() -> String {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
@@ -483,8 +491,8 @@ fn caller() -> String {
         GetModuleHandleExW,
     };
     let mut frame = std::ptr::null_mut();
-    // SAFETY: room for one frame; skips this function and its caller.
-    if unsafe { RtlCaptureStackBackTrace(2, 1, &mut frame, std::ptr::null_mut()) } == 1 {
+    // SAFETY: room for one frame; skip caller, report_missing, and missing.
+    if unsafe { RtlCaptureStackBackTrace(3, 1, &mut frame, std::ptr::null_mut()) } == 1 {
         let mut module = std::ptr::null_mut();
         // SAFETY: looks up the module holding the address, no reference.
         let found = unsafe {
@@ -548,6 +556,20 @@ mod tests {
     }
 
     static DUMMY_TABLE: Table<8> = Table([std::ptr::null(); 8]);
+
+    #[test]
+    fn missing_methods_keep_distinct_per_kind_and_per_slot_reports() {
+        // Slots beyond the actual interfaces are unused by other tests.
+        let table = missing_table::<FENCE, MAX_SLOTS>();
+        // SAFETY: the unmodified table contains only missing() stubs.
+        let entry: extern "system" fn() -> HRESULT = unsafe { std::mem::transmute(table[159]) };
+        assert!(!REPORTED[FENCE][159].load(Ordering::Relaxed));
+        assert_eq!(entry(), E_NOTIMPL);
+        assert_eq!(entry(), E_NOTIMPL);
+        assert!(REPORTED[FENCE][159].load(Ordering::Relaxed));
+        assert!(!REPORTED[FENCE][158].load(Ordering::Relaxed));
+        assert!(!REPORTED[HEAP][159].load(Ordering::Relaxed));
+    }
 
     #[test]
     fn remove_private_data_from_removes_only_target_object_entries() {
