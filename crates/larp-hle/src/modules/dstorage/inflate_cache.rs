@@ -191,15 +191,27 @@ fn budget() -> usize {
 
 static CACHE: OnceLock<[Mutex<Shard>; SHARDS]> = OnceLock::new();
 
-fn shard(key: &Key) -> &'static Mutex<Shard> {
-    let shards = CACHE.get_or_init(|| std::array::from_fn(|_| Mutex::default()));
+fn shard_index(key: &Key) -> usize {
     let seed = match key.source {
         Source::File {
             generation, offset, ..
         } => offset ^ generation.wrapping_mul(0x9e3779b97f4a7c15),
         Source::Memory(bytes) => u64::from_le_bytes(bytes[..8].try_into().unwrap()),
     };
-    &shards[(seed.wrapping_mul(0x9e3779b97f4a7c15) >> 60) as usize]
+    (seed.wrapping_mul(0x9e3779b97f4a7c15) >> 60) as usize
+}
+
+fn shard(key: &Key) -> &'static Mutex<Shard> {
+    let shards = CACHE.get_or_init(|| std::array::from_fn(|_| Mutex::default()));
+    &shards[shard_index(key)]
+}
+
+// For offline cache-policy replay only. Never log the compressed data,
+// path, offset or a title address. No trace in normal release builds.
+#[cfg(feature = "diagnostics")]
+fn access_id(key: &Key) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    BuildHasherDefault::<super::store::KeyHasher>::default().hash_one(key)
 }
 
 fn count(hit: bool, size: usize, memory: bool) {
@@ -234,6 +246,8 @@ pub(super) fn purge_generation(generation: u64) -> usize {
     let Some(shards) = CACHE.get() else {
         return 0;
     };
+    #[cfg(feature = "diagnostics")]
+    tracing::trace!(target: "larp_hle::inflate_access", generation, "zlib close");
     shards
         .iter()
         .map(|shard| {
@@ -293,6 +307,12 @@ fn lookup_with_limit(request: &Request, limit: usize) -> Lookup {
     let key = Key { source, size };
     let bucket = shard(&key);
     let hit = bucket.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+    #[cfg(feature = "diagnostics")]
+    tracing::trace!(
+        target: "larp_hle::inflate_access",
+        id = access_id(&key), shard = shard_index(&key), generation = key.generation().unwrap_or(0),
+        size, input = request.source_size, hit = hit.is_some(), "zlib access"
+    );
     count(hit.is_some(), size as usize, memory);
     match hit {
         Some(data) => Lookup::Hit(data),
@@ -358,6 +378,17 @@ mod tests {
             size: 8,
         }
     }
+    #[test]
+    #[cfg(feature = "diagnostics")]
+    fn replay_distinguishes_file_reopen_and_decompressed_size() {
+        let a = file_key(1, 8192);
+        assert_eq!(access_id(&a), access_id(&file_key(1, 8192)));
+        assert_ne!(access_id(&a), access_id(&file_key(2, 8192)));
+        assert_ne!(access_id(&a), access_id(&Key { size: a.size + 1, ..a }));
+        assert!(shard_index(&a) < SHARDS);
+        assert!(std::ptr::eq(shard(&a), &CACHE.get().unwrap()[shard_index(&a)]));
+    }
+
     #[test]
     fn allocation_purges_once_and_retries_once_or_gives_up() {
         for fail_again in [false, true] {
