@@ -1,4 +1,4 @@
-//! `LARP_VIEW_FINISH_GUARD=report|1` (off by default; read at start): a
+//! `LARP_VIEW_FINISH_GUARD=0|report|1` (default 1, read at start) places a
 //! bound on the title's view-finish fill of one item (`title+0x50EB750`,
 //! called from the view finish job's fill `title+0x31890`, which the
 //! `view_finished` hook of this module's parent wraps).
@@ -78,6 +78,13 @@ static MODE: AtomicUsize = AtomicUsize::new(OFF);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static TSC_PER_US: AtomicU64 = AtomicU64::new(1);
+
+/// Keep the mandatory bounded lookup in ordinary play without a pair of
+/// timestamp reads per item. Explicit reports also work in non-diagnostics builds.
+#[inline]
+fn timing(mode: usize) -> bool {
+    mode == REPORT || (mode == ACT && cfg!(feature = "diagnostics"))
+}
 
 /// Since the start: frames (flips), lookups, their cost in TSC ticks
 /// (summed over the job workers), keys absent (left out with `1`, would be
@@ -263,16 +270,21 @@ extern "system" fn fill(entity: u32, object: usize, item: usize, mask: u16, shad
     // could be reached.
     let original: extern "system" fn(u32, usize, usize, u16, i16, u8, u8) = unsafe { std::mem::transmute_copy(&at) };
     let base = BASE.load(Ordering::Relaxed);
-    let t0 = tsc();
+    let mode = MODE.load(Ordering::Relaxed);
+    let t0 = timing(mode).then(tsc);
     // SAFETY: the object the title passed, in the image at `base`; the map
     // the title is about to probe.
     let first = unsafe { key_of(base, object).map(|k| (k, held(base, k.0))) };
-    count(tsc().wrapping_sub(t0));
+    if let Some(t0) = t0 {
+        count(tsc().wrapping_sub(t0));
+    }
     let (key, pool, index, word) = match first {
         Some((k, Some(false))) => k,
         Some((_, Some(true))) => return original(entity, object, item, mask, shade, on, bins),
         Some((_, None)) | None => {
-            UNCHECKED.fetch_add(1, Ordering::Relaxed);
+            if timing(mode) {
+                UNCHECKED.fetch_add(1, Ordering::Relaxed);
+            }
             return original(entity, object, item, mask, shade, on, bins);
         }
     };
@@ -280,10 +292,12 @@ extern "system" fn fill(entity: u32, object: usize, item: usize, mask: u16, shad
     // left out.
     // SAFETY: as above.
     if unsafe { held(base, key) } != Some(false) {
-        SECOND_LOOK.fetch_add(1, Ordering::Relaxed);
+        if timing(mode) {
+            SECOND_LOOK.fetch_add(1, Ordering::Relaxed);
+        }
         return original(entity, object, item, mask, shade, on, bins);
     }
-    let act = MODE.load(Ordering::Relaxed) == ACT;
+    let act = mode == ACT;
     let n = ABSENT.fetch_add(1, Ordering::Relaxed);
     if n < 32 || n.is_power_of_two() {
         let generation = word >> 17 & 0x3FF;
@@ -331,10 +345,14 @@ extern "system" fn fill(entity: u32, object: usize, item: usize, mask: u16, shad
 /// At every flip (the update thread): counts the frame and every 5 s
 /// writes the line. Nothing when the guard is off.
 pub(super) fn flipped() {
-    if MODE.load(Ordering::Relaxed) == OFF {
+    let mode = MODE.load(Ordering::Relaxed);
+    if mode == OFF {
         return;
     }
     let frames = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    if !timing(mode) {
+        return;
+    }
     let Ok(mut window) = WINDOW.lock() else {
         return;
     };
@@ -348,24 +366,21 @@ pub(super) fn flipped() {
     if now.duration_since(w.at) < LINE_EVERY {
         return;
     }
-    let is_report = MODE.load(Ordering::Relaxed) == REPORT;
-    if is_report || absent > w.absent {
-        let n = (frames - w.frames).max(1);
-        let us = (ticks - w.ticks) as f64 / TSC_PER_US.load(Ordering::Relaxed) as f64;
-        tracing::info!(
-            "view finish guard ({}): {n} frames: lookups a frame {:.0}, pre-check cost {:.1} us a frame (summed over the \
-             job workers); absent {} in these 5 s, {absent} since the start ({}); absent once and held at a second look {}; \
-             unchecked {}; found by the title after called absent {} (must be zero)",
-            if MODE.load(Ordering::Relaxed) == ACT { "1" } else { "report" },
-            (lookups - w.lookups) as f64 / n as f64,
-            us / n as f64,
-            absent - w.absent,
-            if MODE.load(Ordering::Relaxed) == ACT { "left out" } else { "would be left out" },
-            SECOND_LOOK.load(Ordering::Relaxed),
-            UNCHECKED.load(Ordering::Relaxed),
-            FOUND_AFTER_ABSENT.load(Ordering::Relaxed),
-        );
-    }
+    let n = (frames - w.frames).max(1);
+    let us = (ticks - w.ticks) as f64 / TSC_PER_US.load(Ordering::Relaxed) as f64;
+    tracing::info!(
+        "view finish guard ({}): {n} frames: lookups a frame {:.0}, pre-check cost {:.1} us a frame (summed over the \
+         job workers); absent {} in these 5 s, {absent} since the start ({}); absent once and held at a second look {}; \
+         unchecked {}; found by the title after called absent {} (must be zero)",
+        if mode == ACT { "1" } else { "report" },
+        (lookups - w.lookups) as f64 / n as f64,
+        us / n as f64,
+        absent - w.absent,
+        if mode == ACT { "left out" } else { "would be left out" },
+        SECOND_LOOK.load(Ordering::Relaxed),
+        UNCHECKED.load(Ordering::Relaxed),
+        FOUND_AFTER_ABSENT.load(Ordering::Relaxed),
+    );
     *w = Window { at: now, frames, lookups, ticks, absent };
 }
 
@@ -394,9 +409,11 @@ pub(super) unsafe fn install(blake3_hex: &str, base: usize) {
         tracing::error!("{text}");
         return;
     }
-    let (t0, i0) = (tsc(), Instant::now());
-    std::thread::sleep(Duration::from_millis(20));
-    TSC_PER_US.store((tsc().wrapping_sub(t0) / (i0.elapsed().as_micros() as u64).max(1)).max(1), Ordering::Relaxed);
+    if timing(mode) {
+        let (t0, i0) = (tsc(), Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+        TSC_PER_US.store((tsc().wrapping_sub(t0) / (i0.elapsed().as_micros() as u64).max(1)).max(1), Ordering::Relaxed);
+    }
     BASE.store(base, Ordering::Relaxed);
     // SAFETY: the known build mapped at `base`, before the title runs; the
     // entry bytes are compared by the detour.
@@ -405,17 +422,78 @@ pub(super) unsafe fn install(blake3_hex: &str, base: usize) {
             MODE.store(mode, Ordering::Relaxed);
             tracing::info!(
                 "view finish guard (LARP_VIEW_FINISH_GUARD={name}): placed on the fill at title+{FILL:#x}; every \
-                 lookup bounded to the map's groups; {}; a `view finish guard` line every 5 s",
+                 lookup bounded to the map's groups; {}{}",
                 if mode == ACT {
                     "a key the map does not hold is left out (one instance, one view, one frame)"
                 } else {
                     "report only: the title's fill runs as ever"
-                }
+                },
+                if timing(mode) { ". Lookup timing every 5 s" } else { "" }
             );
         }
         Err(e) => tracing::warn!(
             "view finish guard (LARP_VIEW_FINISH_GUARD={name}): the hook at title+{FILL:#x} was not placed: {e}; \
              nothing changed"
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_lookup_stays_active_without_timing_in_ordinary_play() {
+        // The real installation and counters are global. Use a known, fake
+        // caller in an isolated process. No game image or detour is needed.
+        const CHILD: &str = "LARP_TEST_VIEW_GUARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let this = std::thread::current();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", this.name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn original(_: u32, _: usize, _: usize, _: u16, _: i16, _: u8, _: u8) {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        // A null object takes the no-object key without consulting a pool.
+        let mut group = [0xffu8; GROUP];
+        group[0] = (hash(NO_OBJECT) & 127) as u8;
+        group[16..20].copy_from_slice(&NO_OBJECT.to_le_bytes());
+        let header = [1usize, group.as_ptr() as usize];
+        BASE.store(header.as_ptr() as usize - MAP_COUNT, Ordering::Relaxed);
+        ORIGINAL.store(original as *const () as usize, Ordering::Release);
+        assert_eq!(MODE.load(Ordering::Relaxed), OFF);
+        flipped();
+        assert_eq!(FRAMES.load(Ordering::Relaxed), 0);
+        MODE.store(ACT, Ordering::Relaxed);
+        let check = || fill(0, 0, 0, 0, 0, 0, 0);
+        check();
+        flipped();
+        assert_eq!(FRAMES.load(Ordering::Relaxed), 1);
+        assert_eq!(WINDOW.lock().unwrap().is_some(), cfg!(feature = "diagnostics"));
+        assert_eq!(PENDING.get().0, u64::from(cfg!(feature = "diagnostics")));
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+
+        MODE.store(REPORT, Ordering::Relaxed);
+        PENDING.set((0, 0));
+        check();
+        flipped();
+        assert!(WINDOW.lock().unwrap().is_some());
+        assert_eq!(PENDING.get().0, 1);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+
+        MODE.store(ACT, Ordering::Relaxed);
+        let absent = [0xffu8; GROUP];
+        let empty = [1usize, absent.as_ptr() as usize];
+        BASE.store(empty.as_ptr() as usize - MAP_COUNT, Ordering::Relaxed);
+        check();
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+        assert_eq!(ABSENT.load(Ordering::Relaxed), 1);
     }
 }
