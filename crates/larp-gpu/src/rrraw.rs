@@ -393,17 +393,26 @@ pub(crate) fn resolve_gpu_constant_slice<const N: usize>(
 
 fn snapshot_water_bias(list: &HostList, source: energy::BufferSlice<'_>) -> Option<ID3D12Resource> {
     let size = surfaces::BIAS_BYTES as u64;
-    energy::validate_slice(&source, size as u32).ok()?;
+    let flags = energy::validate_slice(&source, size as u32).ok()?;
     let host = crate::host::host()?;
     let buffer = hit::make_buffer(
         &host.device, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
         D3D12_RESOURCE_STATE_COMMON,
     ).ok()?;
     crate::barriers::flush(list);
-    crate::barriers::card_copy_before(list, Some(source.resource), &buffer, false);
+    // A promoted constant slice may itself be a copy in a read-only bind
+    // slab. Only an actual UAV source allows the card writer access masks.
+    let writer = flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS).then_some(source.resource);
+    if writer.is_none() {
+        crate::host::bind_constant_source_barrier(list, source.resource, true);
+    }
+    crate::barriers::card_copy_before(list, writer, &buffer, false);
     // SAFETY: the validated source range and the dedicated destination are kept by the list.
     unsafe { list.list.CopyBufferRegion(&buffer, 0, source.resource, source.offset, size) };
-    crate::barriers::card_copy_after(list, Some(source.resource), &buffer);
+    crate::barriers::card_copy_after(list, writer, &buffer);
+    if writer.is_none() {
+        crate::host::bind_constant_source_barrier(list, source.resource, false);
+    }
     list.mark_work();
     list.keep(source.resource);
     list.keep(&buffer);
@@ -1697,11 +1706,17 @@ mod tests {
 
     #[test]
     fn rrraw_gpu_water_bias_uses_a_dedicated_snapshot() {
+        for flags in [D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS] {
+            check_gpu_water_bias_snapshot(flags);
+        }
+    }
+
+    fn check_gpu_water_bias_snapshot(flags: D3D12_RESOURCE_FLAGS) {
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let size = surfaces::BIAS_BYTES as u64;
         let source = hit::make_buffer(
-            &host.device, size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
+            &host.device, size, D3D12_HEAP_TYPE_DEFAULT, flags,
             D3D12_RESOURCE_STATE_COMMON,
         ).unwrap();
         let (upload, mapped) = host.upload_buffer(crate::hostmem::Pool::Bind, size).unwrap();

@@ -647,7 +647,7 @@ pub(super) fn title_view(
     Ok(ReadView::texture(resource, resource_desc.Format))
 }
 
-pub(super) fn validate_slice(slice: &BufferSlice<'_>, required: u32) -> Result<(), &'static str> {
+pub(super) fn validate_slice(slice: &BufferSlice<'_>, required: u32) -> Result<D3D12_RESOURCE_FLAGS, &'static str> {
     let desc = unsafe { slice.resource.GetDesc() };
     let valid = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
         && slice.size >= required
@@ -660,7 +660,7 @@ pub(super) fn validate_slice(slice: &BufferSlice<'_>, required: u32) -> Result<(
     if !valid {
         return Err("raw reflection constant buffer range is invalid");
     }
-    Ok(())
+    Ok(desc.Flags)
 }
 
 pub(super) enum ReadView<'a> {

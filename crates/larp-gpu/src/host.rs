@@ -5470,7 +5470,7 @@ impl BindRecording {
 
 /// A constant slab can itself source a promoted CBV. Chain through the
 /// scopes of the slab's surrounding constant reads and copies.
-fn bind_constant_source_barrier(list: &HostList, source: &ID3D12Resource, before: bool) {
+pub(crate) fn bind_constant_source_barrier(list: &HostList, source: &ID3D12Resource, before: bool) {
     use crate::barriers::{ACCESS_COPY_DEST, ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE, Buffer, SYNC_COPY};
     // SAFETY: a plain type query on a live list.
     let compute = unsafe { list.list7.GetType() } == D3D12_COMMAND_LIST_TYPE_COMPUTE;
