@@ -914,8 +914,19 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     }
     // SAFETY: checked non-null.
     let n = unsafe { *count };
-    let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
-        return 0;
+    // Clustered requests still return one number per 64 KiB page.
+    // Reject partial clusters before creating a section or charging usage.
+    let group = if flags & u64::from(PAGES_2M) != 0 { 2 * MIB / PAGE } else { 1 };
+    let fail = |error| {
+        // SAFETY: count is the caller's non-null in/out parameter.
+        unsafe {
+            count.write(0);
+            SetLastError(error);
+        }
+        0
+    };
+    let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0 && n.is_multiple_of(group)) else {
+        return fail(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER);
     };
     // A pagefile-backed section of `size` bytes. Ordinary reserved
     // sections commit as their views are mapped (`commit`). In-place GPU
@@ -958,11 +969,10 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         handle = make(SEC_RESERVE);
     }
     if handle.is_null() {
-        let error = std::io::Error::last_os_error();
-        tracing::warn!(n, %error, "XMemAllocatePhysicalPages: failed");
-        // SAFETY: checked non-null.
-        unsafe { count.write(0) };
-        return 0;
+        // SAFETY: read the thread's error before logging can replace it.
+        let error = unsafe { GetLastError() };
+        tracing::warn!(n, error, "XMemAllocatePhysicalPages: failed");
+        return fail(error);
     }
     larp_gpu::inplace::section_made(handle as usize, size as u64, whole);
     tracing::debug!(
@@ -975,9 +985,18 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let band = Band::from_flags(flags);
     let section = Arc::new(Section(handle, committed, size, Mutex::default(), whole, pool, band));
     let mut physical = physical();
+    // Alignment gaps are in the synthetic page numbers only, never in the
+    // section or the guest's reported page count.
+    let range = physical.next_page.checked_next_multiple_of(group * FRAMES)
+        .and_then(|first| first.checked_add(n * FRAMES).map(|end| first..end));
+    let Some(range) = range else {
+        drop(physical);
+        drop(section);
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
+    };
+    let first = range.start;
+    physical.next_page = range.end;
     physical.usage.add(band, size);
-    let first = physical.next_page;
-    physical.next_page += n * FRAMES;
     for index in 0..n {
         let number = first + index * FRAMES;
         physical.pages.insert(number, Page { section: section.clone(), place: None });

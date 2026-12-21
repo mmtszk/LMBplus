@@ -205,10 +205,47 @@ fn guest_accounting_handles_host_allocations_aliases_and_partial_free() {
     assert_eq!(sample(TITLE).title_used, 11 * PAGE);
     assert_ne!(XMemFreePhysicalPages(11, numbers[5..].as_ptr()), 0);
     assert_eq!(sample(TITLE).title_used, 0);
+    check_cluster_accounting();
     assert_eq!(XMemTransferMemory(0, usize::MAX), 0);
     assert_eq!(XMemTransferMemory(1, 1), 0);
     assert_eq!(sample(TITLE).title_limit, initial.title_limit);
     assert_ne!(XMemTransferMemory(0, 1), 0);
     assert_eq!(sample(TITLE).title_limit, initial.title_limit - 2 * MIB);
     assert_eq!(sample(TITLE).gpu_optimal_limit, initial.gpu_optimal_limit);
+}
+
+// Runs in the same isolated child, after a non-clustered 16-page section.
+fn check_cluster_accounting() {
+    const CLUSTER: u64 = 0x2000_0000;
+    let mut pages = [usize::MAX; 64];
+    let mut n = 31;
+    assert_eq!(
+        XMemAllocatePhysicalPages(CLUSTER, &mut n, pages.as_mut_ptr()),
+        0
+    );
+    // SAFETY: this reads the current thread's error value.
+    let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    assert_eq!(error, windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER);
+    assert_eq!(n, 0);
+    assert_eq!(pages, [usize::MAX; 64]);
+    assert_eq!(sample(TITLE).physical_pages, 0);
+    assert_eq!(sample(TITLE).title_used, 0);
+
+    n = pages.len();
+    assert_ne!(
+        XMemAllocatePhysicalPages(CLUSTER | 0x280, &mut n, pages.as_mut_ptr()),
+        0
+    );
+    assert_eq!(n, pages.len());
+    for block in pages.chunks_exact(32) {
+        assert_eq!((block[0] << 12) % (2 * MIB), 0);
+        assert!(block.windows(2).all(|p| p[1] - p[0] == PAGE >> 12));
+    }
+    let stats = sample(TITLE);
+    assert_eq!((stats.physical_pages, stats.title_used), (64, 4 * MIB));
+    assert_ne!(XMemFreePhysicalPages(32, pages[32..].as_ptr()), 0);
+    assert_eq!(sample(TITLE).physical_pages, 32);
+    assert_eq!(sample(TITLE).gpu_optimal_used, 2 * MIB);
+    assert_ne!(XMemFreePhysicalPages(32, pages.as_ptr()), 0);
+    assert_eq!(sample(TITLE).title_used, 0);
 }
