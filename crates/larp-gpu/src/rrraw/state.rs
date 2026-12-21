@@ -837,12 +837,23 @@ impl BeerWork {
         (self.completed.layers, self.completed.layer_attempts)
     }
 
+    // This runs under the raw reflection state lock. Keep all failures,
+    // corrections and partial layers, but sample routine successes at INFO.
+    fn report_stamp(id: u64, raw: bool, layers: (u32, u32), revised: bool, verbose: bool) -> bool {
+        verbose || !raw || revised || layers.0 != layers.1 || id <= 8 || id.is_multiple_of(300)
+    }
+
     fn log_stamp_verdict(&mut self) {
         if let Some(matched) = self.stamp && self.pending_reports == 0 {
             let raw = self.raw();
             let (layers_ok, layers_attempted) = self.layer_counts();
             let verdict = (matched, raw, layers_ok, layers_attempted);
-            if self.stamp_logged.replace(verdict) == Some(verdict) {
+            let previous = self.stamp_logged.replace(verdict);
+            if previous == Some(verdict) {
+                return;
+            }
+            let verbose = cfg!(feature = "diagnostics") || tracing::enabled!(tracing::Level::DEBUG);
+            if !Self::report_stamp(self.frame.id, raw, (layers_ok, layers_attempted), previous.is_some(), verbose) {
                 return;
             }
             tracing::info!(
@@ -2848,6 +2859,18 @@ mod tests {
         let submitted = submitted_boot_frame(&mut beer, frame);
         let work = beer.work(submitted).unwrap();
         assert_eq!(work.layer_counts(), (2, 2));
+    }
+
+    #[test]
+    fn stamp_sampling_keeps_failures_corrections_and_full_diagnostics() {
+        let report = BeerWork::report_stamp;
+        assert!(report(8, true, (2, 2), false, false));
+        assert!(!report(9, true, (2, 2), false, false));
+        assert!(report(300, true, (2, 2), false, false));
+        assert!(report(301, false, (2, 2), false, false));
+        assert!(report(301, true, (1, 2), false, false));
+        assert!(report(301, true, (2, 2), true, false));
+        assert!(report(301, true, (2, 2), false, true));
     }
 
     #[test]
