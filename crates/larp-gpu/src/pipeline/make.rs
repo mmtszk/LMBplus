@@ -346,10 +346,10 @@ fn entry_name(container: &[u8]) -> Option<&str> {
     std::str::from_utf8(&container[start..end]).ok()
 }
 
-/// A draw or dispatch with `p` was dropped while it was being made
-/// (diagnostics): its first such drop is said at once, with the shaders'
-/// names; how many there were, and in which frames, when it is made. (The
-/// frame lines' counts of drops by reason cover one second in five.)
+/// Report the first draw or dispatch dropped while `p` is being made,
+/// including shader names. Report the total and the affected frame range
+/// when compilation finishes. The periodic counts by reason cover all
+/// frames since the previous report.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn note_dropped(p: &Pending) {
     let frame = crate::frame::current();
