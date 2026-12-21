@@ -15,11 +15,12 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Test the [three built-in PSOs](#three-built-in-psos) without the two local additions. Verify first-use readiness on D3D12 and compare two pairs of five-scene runs in opposite orders.
 - [x] Run [short release validation](#short-release-validation) for F10, frame generation, RT captures and D3D12 warnings. Fix the overlay errors exposed by the direct queue test.
 - [x] Trace warnings 820, 989 and 1356 and validate the [D3D12 fixes](#d3d12-warning-investigation) on the street and night route.
+- [x] [Check the street and night mesh PSOs](#street-and-night-mesh-pipelines) from D3D12 validation and make all three available at first use with the measured cache.
 
 ### Next tasks in priority order
 
 - [ ] **P0 - Check the remaining D3D12 warnings.** Compare sRGB and linear view formats in `list.rs::clear_rtv` with the actual creation descriptors. For 1356, trace mixed submissions in `host.rs::send_groups` without removing layout transitions or signals. Recheck 989 when changing NVIDIA runtimes. Repeat the checks with the release profile and monitor the cost of copying zeros on large targets.
-- [ ] **P1 - Trace the remaining mesh omissions.** Use `draw.rs::note_dropped` to recheck the [street omissions](#d3d12-warning-investigation) before promoting the candidate. Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
+- [ ] **P1 - Trace the remaining mesh omissions.** Use `draw.rs::note_dropped` to check unfamiliar keys and verify coverage with an empty history and a release build. Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
 - [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
 - [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
 
@@ -88,6 +89,22 @@ The two-scene check ran on the RTX 5090 with the Debug Layer and DRED, the same 
 The last two runs used `LARP_TRACE_DIRECT_DROPS=1` without stack instrumentation. Warnings across the three IDs fell from 6,216 to 61 (99.02% fewer). During camera motion, ID 1356 fell from 819 to zero. RC1 skipped one mesh command at night (`8f0f8ded`). The candidate skipped six on the daytime street (`7b3dc0e7` twice and `ea51693b` four times). All seven had reason `being_made`. The differing keys and a single pair leave the cause of the increase unresolved. The first run of the final candidate recorded nine omissions in motion. The intermediate single-wait version recorded 52 during a transition and none in motion. Direct command omissions are tracked separately from validation messages and missed benchmark frames.
 
 The checks used optimized x64 development builds with validation enabled. They do not measure release FPS, long-session stability, or the effect on other adapters. No validation messages were suppressed.
+
+### Street and night mesh pipelines
+
+The two runs with direct command tracing requested different pipelines. The RC1 history included only `8f0f8ded` of the three. The D3D12 candidate requested only `7b3dc0e7` and `ea51693b`. This comparison alone cannot establish a regression from the D3D12 changes.
+
+The starting cache contained the recipes and device-specific blobs for all three keys. None was in the prior draw history or the built-in list. Warmup could skip creating live graphics pipelines. On first use, `pipeline/make.rs::ready` exhausted the shared 1 ms frame budget while creation was still in progress. This accounts for multiple mesh omissions per PSO.
+
+| Key prefix | Original mesh omissions | First request before / after |
+| --- | ---: | --- |
+| `7b3dc0e7` | 2 in street frame 300 | unavailable / ready |
+| `ea51693b` | 4 in street frames 351 and 353 | unavailable / ready |
+| `8f0f8ded` | 1 in night frame 854 | unavailable / ready |
+
+A local RTX 5090 D3D12 test used copies of the same cache and held the previous list constant. It checked the three keys independently. A second test replayed the six street lookups with approximate trace timing and added the night lookup separately. Across three pairs, the previous list served 18 of 21 requests (7, 7, 4) and the new list served all 21 (7, 7, 7). The driver cache was shared. The test exercised pipeline lookups in isolation. The Debug Layer reported zero errors.
+
+The new list increased resident graphics pipelines from 3,215 to 3,218. The follow-up street and night route recorded 1,954 moving frames with no direct omissions or validation errors. The draw history contained none of the three targets, so only the isolated checks verified their readiness. The wait budget, low-memory guard and native blob scoping are unchanged. The keys alone cannot supply absent recipes or shaders. The tests do not establish an FPS benefit or eliminate omissions for unseen pipelines.
 
 ### Deferred checks
 

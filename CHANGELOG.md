@@ -4,6 +4,7 @@ This log covers changes maintained by LMBplus. Earlier releases, authors and the
 
 ## Unreleased - D3D12 warnings
 
+- Add three street and night mesh PSO keys to the built-in draw history. With cached recipes, the renderer can prepare these pipelines before their first draw. See [first-use checks](ROADMAP.md#street-and-night-mesh-pipelines).
 - Use versioned feature checks for the texture allocator when the build headers lack Device16.
 - Preserve the optimized clear color of placed targets while initializing their contents to zero.
 - Skip isolated replays of global waits on the graphics queue while preserving fence signals, mixed command lists and timestamp instrumentation.
