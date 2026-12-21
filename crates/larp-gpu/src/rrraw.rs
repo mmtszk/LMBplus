@@ -928,6 +928,19 @@ fn layer_bindings(list: &HostList, lookup: Lookup<'_>) -> Result<Layered, &'stat
     })
 }
 
+/// Water and alpha replace a dispatch writing the same validated UAVs.
+/// A producer in a still-unsubmitted list can already transition the output
+/// to UAV. The last submitted layout alone cannot justify a second pair of
+/// transitions. Only override the dispatch contract with an ordered layout.
+fn layer_barriers(list: &HostList, target: &Bound, layout: u32) -> Option<[crate::barriers::Texture; 2]> {
+    if crate::barriers::holds(layout, crate::barriers::ACCESS_UNORDERED_ACCESS) {
+        return None;
+    }
+    let before = surfaces::ordered_layout0(list, &target.copy)?;
+    debug_assert_eq!(before, layout);
+    Some(surfaces::bracket(target.resource(), surfaces::Use::Write, before))
+}
+
 fn record_layer(list: &HostList, layer: layers::Layer, token: Token, layered: &Layered) -> Result<(), &'static str> {
     let [(first, _), (second, _)] = &layered.outputs;
     if [first, second].iter().any(|output| {
@@ -952,8 +965,7 @@ fn record_layer(list: &HostList, layer: layers::Layer, token: Token, layered: &L
     let _readable = readable(list, [&layered.samples.copy, &layered.owners.copy])?;
     let (to, back): (Vec<_>, Vec<_>) = layered.outputs.iter().enumerate().filter_map(|(i, (target, layout))| {
         let same = i == 1 && first.resource() == second.resource();
-        (!same && !crate::barriers::holds(*layout, crate::barriers::ACCESS_UNORDERED_ACCESS))
-            .then(|| surfaces::bracket(target.resource(), surfaces::Use::Write, *layout))
+        if same { None } else { layer_barriers(list, target, *layout) }
     }).map(|[enter, leave]| (enter, leave)).unzip();
     crate::barriers::record_textures7(&list.list7, &to);
     pass.record(list);
@@ -1523,12 +1535,15 @@ mod tests {
                 copy: copy.clone(), words: None, title: std::ptr::null(),
             }), true)
         };
-        assert_eq!(layout().unwrap().1, shader_resource);
+        let (target, tracked) = layout().unwrap();
+        assert_eq!(tracked, shader_resource);
+        assert!(layer_barriers(&list, &target, tracked).is_none(), "predecessor may already have set UAV");
         let prefix = Arc::new(vec![(copy.clone(), Some(LAYOUT_UNORDERED_ACCESS))]);
         let key = surfaces::FrameKey::Legacy(1);
         surfaces::submitted(key, prefix.clone(), || {
             let packed = layout().unwrap();
             assert_eq!(packed.1, LAYOUT_UNORDERED_ACCESS);
+            assert!(layer_barriers(&list, &packed.0, packed.1).is_none());
             let [a, b] = layer_outputs([Err("descriptor is an SRV"), Ok(packed)]).unwrap();
             assert!(Arc::ptr_eq(&a.0.copy, &b.0.copy), "write only the packed UAV");
         });
@@ -1537,7 +1552,13 @@ mod tests {
         barrier.layout = [LAYOUT_UNORDERED_ACCESS, shader_resource];
         list.stated_all(std::slice::from_ref(&copy), &[barrier], &[(0, false)], false);
         assert_eq!(layout().unwrap().1, shader_resource);
-        surfaces::submitted(key, prefix.clone(), || assert_eq!(layout().unwrap().1, shader_resource));
+        surfaces::submitted(key, prefix.clone(), || {
+            let (target, local) = layout().unwrap();
+            assert_eq!(local, shader_resource);
+            let [to, back] = layer_barriers(&list, &target, local).expect("an explicit local layout needs restoring");
+            assert_eq!(to.layout, [shader_resource, LAYOUT_UNORDERED_ACCESS]);
+            assert_eq!(back.layout, [LAYOUT_UNORDERED_ACCESS, shader_resource]);
+        });
 
         barrier.layout = [shader_resource, LAYOUT_UNDEFINED];
         list.stated_all(std::slice::from_ref(&copy), &[barrier], &[(0, false)], false);
