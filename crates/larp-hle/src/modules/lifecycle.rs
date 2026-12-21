@@ -332,6 +332,23 @@ fn detach_ime(hwnd: HWND) {
     }
 }
 
+// The display handler also consumes the renderer's posted mode changes,
+// focus changes and Reflex pings. Only its Alt+Enter path is physical input.
+fn display_message_allowed(message: u32, locked: bool) -> bool {
+    !locked || !matches!(message, wm::WM_SYSKEYDOWN | wm::WM_SYSCHAR)
+}
+
+#[test]
+fn input_lock_keeps_display_and_focus_messages() {
+    for msg in [wm::WM_APP + 0x4c, wm::WM_APP + 0x4d, wm::WM_ACTIVATEAPP, wm::WM_SETFOCUS] {
+        assert!(display_message_allowed(msg, true));
+    }
+    for msg in [wm::WM_SYSKEYDOWN, wm::WM_SYSCHAR] {
+        assert!(!display_message_allowed(msg, true));
+        assert!(display_message_allowed(msg, false));
+    }
+}
+
 extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -365,7 +382,7 @@ extern "system" fn window_proc(
     if message == wm::WM_SETFOCUS {
         detach_ime(hwnd);
     }
-    if !super::gameinput::script::physical_input_locked()
+    if display_message_allowed(message, super::gameinput::script::physical_input_locked())
         && larp_gpu::alt_enter(hwnd, message, wparam, lparam)
     {
         return 0;
