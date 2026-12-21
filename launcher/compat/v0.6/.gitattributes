@@ -1,2 +1,5 @@
 index.sig binary
 fixture.pub binary
+# The launcher verifies the signed index and each embedded file byte for byte.
+index.sha256 text eol=lf
+*.json text eol=lf
