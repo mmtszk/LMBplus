@@ -140,6 +140,16 @@ pub(crate) fn committed(
     desc: &D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
 ) -> windows::core::Result<ID3D12Resource> {
+    committed_with_clear(device, kind, desc, state, None)
+}
+
+fn committed_with_clear(
+    device: &ID3D12Device,
+    kind: D3D12_HEAP_TYPE,
+    desc: &D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    clear: Option<&D3D12_CLEAR_VALUE>,
+) -> windows::core::Result<ID3D12Resource> {
     let mut made: Option<ID3D12Resource> = None;
     unsafe {
         device.CreateCommittedResource(
@@ -147,7 +157,7 @@ pub(crate) fn committed(
             D3D12_HEAP_FLAG_NONE,
             desc,
             state,
-            None,
+            clear.map(std::ptr::from_ref),
             &mut made,
         )?
     };
@@ -180,7 +190,12 @@ pub(crate) fn state(s: St) -> D3D12_RESOURCE_STATES {
         St::CopyDest => D3D12_RESOURCE_STATE_COPY_DEST,
         St::RenderTarget => D3D12_RESOURCE_STATE_RENDER_TARGET,
         St::ComputeRead => D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        St::PixelRead => D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        // UI_RS exposes the atlas and glass SRVs (t1, t2) to all graphics
+        // stages. Both read bits must be present when the table is bound.
+        St::PixelRead => {
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        }
         St::Unordered => D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
     }
 }
@@ -647,26 +662,35 @@ struct TenBit {
 }
 
 impl TenBit {
+    const CLEAR: [f32; 4] = [0.0; 4];
+
     fn new(gpu: &Gpu, spec: OutputSpec) -> Result<Self> {
-        let texture = |format, flags, rest| {
-            committed(
+        let texture = |format, flags, rest, clear| {
+            committed_with_clear(
                 &gpu.device,
                 D3D12_HEAP_TYPE_DEFAULT,
                 &texture_desc(spec.width, spec.height, format, flags),
                 state(rest),
+                clear,
             )
+        };
+        let transparent = D3D12_CLEAR_VALUE {
+            Format: GLASS_FORMAT,
+            Anonymous: D3D12_CLEAR_VALUE_0 { Color: Self::CLEAR },
         };
         let ui = texture(
             GLASS_FORMAT,
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
             St::RenderTarget,
+            Some(&transparent),
         )?;
         let rtv = clear_view(&gpu.device, &ui, GLASS_FORMAT)?;
-        let scene = texture(TEN_BIT, D3D12_RESOURCE_FLAG_NONE, St::ComputeRead)?;
+        let scene = texture(TEN_BIT, D3D12_RESOURCE_FLAG_NONE, St::ComputeRead, None)?;
         let output = texture(
             TEN_BIT,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             St::Unordered,
+            None,
         )?;
         let pass = ResolvePass::new(gpu)?;
         pass.bind(
@@ -769,7 +793,7 @@ impl TenBit {
             supports_srv: false,
             ..*target
         };
-        unsafe { list.ClearRenderTargetView(rtv, &[0.0; 4], Some(&[rect])) };
+        unsafe { list.ClearRenderTargetView(rtv, &Self::CLEAR, Some(&[rect])) };
         commands += 1;
         let mut exec = D3dExec {
             r,
@@ -1209,7 +1233,7 @@ impl UiRenderer {
             &target,
             atlas.pixels(),
             &mut self.atlas_state,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            state(St::PixelRead),
             || core.switch_atlas(generation),
         )?;
         Ok(())
@@ -2113,6 +2137,21 @@ mod engine_queue_tests {
         assert_eq!(
             (refs(&root), refs(&pso), refs(&heap)),
             (live_pass.0 - 1, live_pass.1 - 1, live_pass.2 - 1)
+        );
+    }
+
+    #[test]
+    fn atlas_and_glass_match_the_visibility_of_the_ui_srv_table() {
+        let _one = one_device_test_at_a_time();
+        let (_engine, mut gpu) = shared_engine();
+        let d = drawn_hud(&mut gpu);
+        let read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        assert_eq!(d.renderer.atlas_state, read);
+        assert_eq!(state(St::PixelRead), read);
+        assert_eq!(
+            state(St::ComputeRead),
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
         );
     }
 

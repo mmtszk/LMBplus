@@ -2,6 +2,11 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## 2026-12-21 - D3D12 overlay
+
+- Corrected the shader read states of glyph and glass textures used by the overlay. The ten-bit surface now declares the same transparent color used for clearing it.
+- Added regression checks for the combined shader read state and unexpected clear warnings when switching between staging and direct queues.
+
 ## 2026-12-21 - Direct GPU commands
 
 - Added opt-in `LARP_TRACE_DIRECT_DROPS` logging for direct draws, indexed draws, mesh dispatches and compute dispatches. The log captures the command, rejection reason and pipeline identity without requesting a second pipeline compilation.

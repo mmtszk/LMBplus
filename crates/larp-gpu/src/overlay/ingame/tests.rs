@@ -737,6 +737,10 @@ fn frontend_hud_and_sheet_survive_staging_and_direct_queue_changes() {
     let debug = reader.debug_report();
     eprintln!("info_queue={} {debug:?}", reader.info.is_some());
     assert_eq!(debug.errors, 0);
+    assert!(
+        !debug.messages.iter().any(|message| message.contains(" 820:")),
+        "the ten-bit UI tile must use its optimized clear color"
+    );
     unsafe { host.device.GetDeviceRemovedReason().unwrap() };
 }
 

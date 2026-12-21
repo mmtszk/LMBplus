@@ -46,11 +46,17 @@ mod tests {
         let drawn = keys(XBOX_SERIES_MASTER.drawn);
         let quads = keys(XBOX_SERIES_MASTER.quads);
         assert_eq!((drawn.len(), quads.len()), (2406, 283));
-        assert!(
-            drawn
-                .binary_search(&"fe82fb68eae0270d80818df967132d79")
-                .is_ok()
-        );
+        for key in [
+            "06ba65ad98f8c462e33f8f6006340679",
+            "52612755527071cf913d65143cc28f76",
+            "d20e01d8357e8e82ce74a453243b32ef",
+            "fe82fb68eae0270d80818df967132d79",
+        ] {
+            assert!(
+                drawn.binary_search(&key).is_ok(),
+                "missing startup PSO {key}"
+            );
+        }
         assert!(quads.iter().all(|q| drawn.binary_search(q).is_ok()));
         let master = KNOWN_BUILDS
             .iter()

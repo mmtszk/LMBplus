@@ -11,13 +11,15 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Fix the original engine and launcher regressions and record the [validation results and exclusions](#validation-record).
 - [x] Add optional direct-command tracing and three graphics pipeline keys to the startup list. Verify that native Windows caches remain isolated by adapter, driver and PIX state.
 - [x] Run the [short pipeline comparison](#first-use-pipeline-observations) and repeat the final three scenes. The local comparison included two extra keys learned during the control run.
+- [x] Investigate the 160.48 ms frame and repeat both full routes with stable display state and foreground focus. See the [event timeline and results](#display-wake-and-frame-pacing). Capture a scheduler trace if the stall recurs.
+- [x] Test the [three built-in PSOs](#three-built-in-psos) without the two local additions. Verify first-use readiness on D3D12 and compare two pairs of five-scene runs in opposite orders.
+- [x] Run [short release validation](#short-release-validation) for F10, frame generation, RT captures and D3D12 warnings. Fix the overlay errors exposed by the direct queue test.
 
 ### Next tasks in priority order
 
-- [ ] **P0 - Investigate the 160.48 ms frame.** Revisit the third pass through the green area with fixed window focus. Correlate presentation, CPU scheduling, audio endpoint events and GPU work. Record 1% low and the worst frame for the full route. The cause remains open.
-- [ ] **P0 - Verify the shipped configuration.** Compare the previous startup list with only the three new built-in keys, using independent copies of the same cache. Match actual pipeline requests, alternate run order and record startup time, private RAM, omissions and frame times. Keep the two locally learned keys out of this comparison.
-- [ ] **P0 - Complete release validation.** Check live F10 and frame generation transitions, compare aligned RT captures and investigate D3D12 warning IDs 820, 989 and 1356. Track sustained sessions separately in [deferred checks](#deferred-checks).
-- [ ] **P1 - Trace the remaining mesh omission.** Revisit the canal on the second lap with `LARP_TRACE_DIRECT_DROPS=1`. Check the character material in adjacent frames and confirm repeated use before expanding the startup list.
+- [ ] **P0 - Explain transient frame generation pauses.** Reproduce the startup interval with Auto and 2x, with and without the menu. Correlate `dlssfg.rs` calls to `invalidate_inputs` and `peek_submitted_for_watchdog` with RR input validity and presentation timestamps. Check whether each pause is expected and whether generation resumes without a reset.
+- [ ] **P0 - Attribute the remaining D3D12 warnings.** Use the [short validation results](#short-release-validation) to trace clear targets, feature queries and barrier submissions. Require zero validation errors in the isolated overlay and gameplay checks.
+- [ ] **P1 - Trace the remaining mesh omissions.** Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
 - [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
 - [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
 
@@ -51,6 +53,21 @@ The P0 engine workspace run recorded **5,880 passed, 6 failed and 179 ignored** 
 
 The launcher totals include a nested child test. Counting only top-level summaries gives 5,768 passing and six failing cases for the engine and 642 passing cases for each launcher run. Ignored tests are outside the coverage totals.
 
+### Short release validation
+
+On the RTX 5090, the isolated overlay test with the Debug Layer initially reported 19 resource binding errors (538) and two transition errors (527). The atlas and glass textures now enter the combined shader read state used by the shared descriptor table. Matching the ten-bit tile's optimized clear to its transparent clear removed ten warnings (820) in this test. The final queue report contained zero errors and zero warnings. All 86 selected GPU tests and 72 UI tests passed.
+
+- **Live controls.** Four F10 open/close cycles passed across three B33 sessions, including one at 2x. Win32 sent keys to the focused game. The settings inbox applied temporary FG requests. With Auto starting off, 2x required a restart. Starting with Auto at 2x or explicitly selecting native NGX allowed live changes. Each response was checked over 60 consecutive frames. A control without F10 also dropped to one presentation per frame for 1.74 s during startup (`paused_no_inputs`). Rendering continued. Physical input and clicking FG controls remain manual checks.
+- **B34 retest.** The packaged Zen 5 build reached gameplay via the startup script, passed F10 and reproduced the Auto restart requirement. In a separate native NGX profile, enabling 2x took 116 ms and disabling it took 83 ms. F10 passed in both states. Both sessions exited normally with the Debug Layer and DRED enabled, zero validation errors and no device removal. The native run recorded 81 warnings with ID 989, including 27 near enabling FG and one near disabling it. Trace these calls during resets as well as startup. The caller remains unknown.
+- **RT images.** B31 and B33 produced 11 paired captures across four scenes at 3440 x 1440, with 2000 x 832 rendering, HDR and RR enabled and FG disabled. The wall shadow region had a mean absolute luma difference of 4.45/255 and the same mean edge strength (6.48). Water reached 10.62/255. Motion and lighting differ between runs. Still images cannot establish temporal stability or isolate RT.
+- **Gameplay validation.** B33 completed five scenes with the Debug Layer and DRED, 4,350 moving frames, zero telemetry gaps, zero validation errors and no device removal. The archived B14 run used the same route with different settings. The rates below use moving frames only (4,406 on B14). Log timestamps approximate the source frame.
+
+| ID | Total B14 / B33 | Per 1,000 moving frames B14 / B33 | Next trace |
+| --- | ---: | ---: | --- |
+| 820 | 40 / 45 | 3.86 / 4.60 | Match optimized colors in `resource.rs` to actual colors in `barriers.rs::clear_range_cached` and its fallback. The gameplay mismatch differs from the missing overlay clear. |
+| 989 | 53 / 53 | 0 / 0 | All occurred during the startup phase of these two route runs. Identify the caller of the legacy feature query before changing the fallback in `feature_support.rs::check`. |
+| 1356 | 8,234 / 6,098 | 466.41 / 503.22 | Trace barrier-only lists from `host.rs::prelude` through submission. Preserve synchronization and queue ordering. |
+
 ### Deferred checks
 
 The short PSO comparison is complete. The full baseline comparison and sustained-load checks below remain open.
@@ -59,7 +76,8 @@ The short PSO comparison is complete. The full baseline comparison and sustained
 2. Compare four combinations of original and updated code with original and selected settings. Record which settings the older binary actually understands. Isolate the `bakes` policy from existing switches. Alternate order for at least three matched pairs and report the spread, rejected runs and first-driver-run costs.
 3. Hold output, HDR, RR, DLSS mode, Reflex, frame limit and weather fixed. Keep Frame Generation off. Use the same camera path, validate position and window focus, and separate transitions from moving intervals. Collect mean FPS, slowest 1% mean converted to FPS, p50/p95/p99, stalls over 33.3 and 50 ms, missed draws and PSO waits.
 4. Run each build for 30–60 minutes. Compare private working set and commit at equal points on each lap, local and non-local GPU memory, cache churn, loading stalls and shutdown. A one-time working-set reduction cannot establish a leak fix.
-5. Extend Debug Layer and DRED coverage to a sustained run with multiple scenes. Compare the B14 logs with the short P0 check. Investigate warning IDs 820, 989 and 1356. Preserve pipeline blob isolation by adapter, driver and PIX state.
+5. Extend Debug Layer and DRED coverage to a sustained run with multiple scenes. Repeat the five-scene warning analysis after any changes. Preserve pipeline blob isolation by adapter, driver and PIX state.
+6. **Deferred by request.** Trace the remaining 1% low difference. After the [idle desktop repeat](#idle-desktop-repeat), capture CPU scheduling and GPU queues on the street and night sections. Match gameplay requests for `52612…8f76` and `d20e0…32ef` within each pair before attributing the difference to residency.
 
 ## P1 performance and image quality
 
@@ -80,11 +98,60 @@ On the RTX 5090, two runs of the same Zen 5 executable used separate copies of t
 
 All observed omissions were mesh dispatches waiting for a pipeline. The same position-only pipeline was requested in both runs and missed three commands in A and zero in B. Different objects appeared on the route. The history file cannot establish whether the two locally seeded pipelines were requested again. These measurements do not isolate the effect of the three shipped keys or establish an FPS improvement.
 
-A 160.48 ms frame in scene 14 of B had no pending pipeline or additional pipeline wait. Window focus changed later. Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. The next check should trace the long frame alongside device and audio events, hold window focus fixed and repeat with the same driver cache state. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
+Two earlier frame intervals are missing from the B time series, with no change in the cumulative drop counter across that gap. Verify comparable requests in both runs before expanding the list. Start with `draw.rs` (`note_dropped`), `pipeline/make.rs` (`ready`, `keep_for_draws`) and `pipeline/created.rs` (`note_drawn`).
 
 The targeted rerun covered night, the green area and the return to the city with the window in the foreground. All 2,695 measured frames were recorded, with zero direct omissions. The longest frame in the green area took 28.19 ms. The rerun did not reproduce the stall and omitted the first two laps.
 
 For the PSO update, 78 game-library tests and 2,459 GPU-library tests passed with the local shader corpus and info logging. The GPU suite skipped 124 cases. The separate Debug Layer subset passed 89 tests with one ignored, and all 11 selected hardware cases passed. These suites overlap.
+
+### Three built-in PSOs
+
+The same Zen 5 executable ran one five-scene lap per trial in A1, B1, B2, A2 order. A used the previous startup list. B added only the three shipped keys. All four application cache copies had identical initial file hashes. Neither local addition was present. The driver cache was shared. Focus and display state stayed stable throughout the routes, with no gaps in the 15,792 measured frames.
+
+| Trial | Resident graphics PSOs | Warmup end (s) | Gameplay (s) | Mean private working set (MiB) | FPS | 1% low | p99 (ms) | Target / other omissions |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A1 | 3,212 | 11.31 | 21.12 | 10,267 | 54.17 | 41.16 | 23.46 | 2 / 0 |
+| B1 | 3,215 | 10.94 | 20.58 | 10,513 | 54.46 | 39.43 | 23.55 | 0 / 1 |
+| B2 | 3,215 | 11.06 | 20.66 | 10,465 | 54.46 | 40.54 | 23.63 | 0 / 3 |
+| A2 | 3,212 | 10.97 | 20.56 | 10,469 | 55.11 | 41.29 | 23.08 | 0 / 0 |
+
+**Confirmed readiness.** A separate local D3D12 test used the same three cached recipes and shaders in each process. After `Pending::make`, B had all three pipelines ready and A had none. The first `make::ready` call succeeded for each key in B and returned no pipeline for each in A. All subsequent requests after compilation succeeded. The Debug Layer reported no errors in either test. This checks availability before drawing. The four gameplay runs used the performance executable.
+
+**Gameplay coverage.** The draw history recorded `06ba6…0679` in A1 and B1. A1 omitted two mesh commands in one frame for this key and B1 omitted zero. Only A1 requested `d20e0…32ef`, without omissions. None requested `52612…8f76`. B2 and A2 requested none of the three. An unused key provides no evidence of prevented omissions.
+
+**Preliminary timing.** Mean 1% low fell from 41.23 to 39.99 FPS. Neither B run recorded pipeline waits or omissions in its slowest 1% of frames. Other desktop activity was possible and one-second system samples cannot resolve brief contention. Scene content varied. These runs establish neither an FPS gain nor the cause of the lower 1% lows. Keep the three entries pending a matched follow-up.
+
+### Idle desktop repeat
+
+The same A1, B1, B2, A2 sequence used fresh copies of the original application cache. All four runs held foreground focus and display state, with 15,770 measured frames and no gaps. Estimated CPU use outside the game fell from about 4.3% to 2.8% of system capacity.
+
+| Metric | A1 | B1 | B2 | A2 |
+|---|---:|---:|---:|---:|
+| 1% low (FPS) | 41.23 | 40.46 | 40.32 | 41.07 |
+| Mean FPS | 54.48 | 54.51 | 54.72 | 54.52 |
+| Frame time p99 (ms) | 23.27 | 23.72 | 23.35 | 23.48 |
+| Worst frame (ms) | 27.94 | 27.49 | 29.11 | 26.55 |
+
+The 1% low deficit in B narrowed from 1.24 FPS to 0.77 FPS (1.86%, calculated before rounding). It persisted in both orders. None of the slowest 40 frames in each run recorded pending pipelines, additional pipeline wait or direct omissions. Only B1 and A2 requested `d20e0…32ef`, in separate pairs. The other two keys went unused.
+
+The street and night sections had lower 1% lows in both B runs. The green section changed direction between pairs. Restricting the comparison to matching camera steps reduced the gap to 0.16–0.53 FPS depending on how repeated steps were counted. This subset can exclude stalls that skip steps. Keep the full runs as the primary result. The cause remains open.
+
+### Display wake and frame pacing
+
+The 160.48 ms interval in scene 14 of the original B run ended about 2 ms after Windows recorded an input wake (Kernel-Power 566). Audio event 179 reported the display on about 23 ms later. Audio device changes continued until about 778 ms after presentation. No pipeline was pending and neither pipeline waits nor direct omissions increased across the 34 presentations in that interval. Foreground focus returned 6.53 seconds after the long frame.
+
+The repeat used the same executable, route and settings with fresh copies of the initial application cache, in B then A order. Both runs stayed in the foreground with no display transitions or missing samples. Metrics cover all recorded frames in the 15 measured scenes, excluding transitions.
+
+| Repeat | Frames | Mean FPS | 1% low (FPS) | p99 (ms) | Worst (ms) | Direct omissions |
+|---|---:|---:|---:|---:|---:|---:|
+| A, previous list | 12,029 | 54.62 | 41.45 | 23.20 | 30.91 | 40 |
+| B, five extra keys | 11,965 | 54.77 | 41.55 | 23.19 | 26.83 | 0 |
+
+The omission counter rose in 18 frames in A. None of those frames or their two nearest presentations on either side fell in the slowest 1%. This comparison does not assess missing geometry.
+
+At camera step 87 in scene 14, B took 19.19 ms on the repeat. The timing points to a display wake as the likely trigger. The exact blocking operation remains unknown. The repeat did not reproduce the original 1% low loss. A single pair with variable scene content and a shared driver cache cannot isolate the effect of the five keys.
+
+Use the optional [Windows display guard](tools/frame-report/README.md#check-display-state-before-a-windows-benchmark) and verify foreground focus separately. Keep runs with transitions for diagnosis. If the stall returns, capture ETW thread scheduling, GPU queues, DPC and audio activity against the presentation timestamps before changing the renderer.
 
 ### Remaining work
 
