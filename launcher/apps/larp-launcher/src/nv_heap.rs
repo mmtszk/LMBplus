@@ -455,7 +455,9 @@ pub fn open(root: &Path) -> Result<(discover::Release, Option<Probe>)> {
     } else {
         None
     };
+    // The window keeps this release: holding a guard would block updates.
     r.image.take();
+    r.profile_image.take();
     Ok((r, probe))
 }
 #[cfg(windows)]
@@ -512,6 +514,37 @@ fn probe_heap_only(root: &Path, tool: &Path) -> HeapOnlySupport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The updater replaces both engines while the window is open, so the
+    /// release it keeps must not hold either of them.
+    #[cfg(windows)]
+    #[test]
+    fn kept_release_leaves_both_engines_replaceable() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = crate::resolved_root(d.path())?;
+        fs::create_dir(root.join("bin"))?;
+        fs::write(root.join("bin/version.json"), br#"{"version":"v0.9.0"}"#)?;
+        fs::write(
+            root.join("lmb.toml"),
+            "[overrides]\nLARP_CPU_VARIANT = \"znver5\"\n",
+        )?;
+        for leaf in ["larp.exe", "larp-znver5.exe"] {
+            fs::write(root.join("bin").join(leaf), b"engine")?;
+        }
+        let (release, probe) = open(&root)?;
+        assert_eq!(release.cpu_variant, "znver5");
+        // The probe guards the engine it runs, and lets go once it is done.
+        assert!(probe.is_some());
+        drop(probe);
+        for leaf in ["larp.exe", "larp-znver5.exe"] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(root.join("bin").join(leaf))
+                .with_context(|| format!("{leaf} is still held"))?;
+        }
+        drop(release);
+        Ok(())
+    }
     #[test]
     fn exact_leaf() {
         let s = "larp.exe: profile, shader heap 1024 MiB\nlarp-znver5.exe: shader heap 2048 MiB";
