@@ -2132,7 +2132,7 @@ pub(crate) fn memory_line() {
             )
         }).join(", ");
         let (slab_heaps, slab_bytes, slab_bound_bytes, slab_live_or_pending, slab_released) = crate::copyslab::summary();
-        let (mips_idle_blocks, mips_idle_bytes, mips_trimmed_blocks) = crate::mips::read_pool_summary();
+        let mips = crate::mips::read_pool_summary();
         tracing::info!(
             pc_heaps = %pc_heaps,
             hostmem = %crate::hostmem::summary_line(),
@@ -2141,9 +2141,12 @@ pub(crate) fn memory_line() {
             slab_bound_bytes,
             slab_live_or_pending,
             slab_released,
-            mips_idle_blocks,
-            mips_idle_bytes,
-            mips_trimmed_blocks,
+            mips_idle_blocks = mips.idle_blocks,
+            mips_idle_bytes = mips.idle_bytes,
+            mips_trimmed_blocks = mips.trimmed,
+            mips_pool_hits = mips.hits,
+            mips_pool_misses = mips.misses,
+            mips_pool_missed_bytes = mips.missed_bytes,
             "memory: host-device pools and CPU read pool"
         );
     }

@@ -482,17 +482,27 @@ struct Pool {
     free: [VecDeque<(usize, std::time::Instant)>; POOL_CLASSES],
     bytes: usize,
     trimmed: u64,
+    missed_bytes: u64,
     draining: bool,
 }
 
 impl Pool {
     const fn new() -> Pool {
-        Pool { free: [const { VecDeque::new() }; POOL_CLASSES], bytes: 0, trimmed: 0, draining: false }
+        Pool {
+            free: [const { VecDeque::new() }; POOL_CLASSES],
+            bytes: 0,
+            trimmed: 0,
+            missed_bytes: 0,
+            draining: false,
+        }
     }
 
     /// A block of `class` given back before.
     fn take(&mut self, class: usize, cap: usize) -> Option<usize> {
-        let (at, _) = self.free.get_mut(class)?.pop_back()?;
+        let Some((at, _)) = self.free.get_mut(class)?.pop_back() else {
+            self.missed_bytes = self.missed_bytes.saturating_add(cap as u64);
+            return None;
+        };
         self.bytes -= cap;
         Some(at)
     }
@@ -522,35 +532,27 @@ impl Pool {
         const AGE: std::time::Duration = std::time::Duration::from_secs(10);
         self.draining = adaptive && (self.bytes > HIGH || (self.draining && self.bytes > LOW));
         let mut expired = Vec::new();
-        for (class, free) in self.free.iter_mut().enumerate() {
+        let mut drain = |class: usize, age, floor| {
+            let free = &mut self.free[class];
             let cap = 1 << (POOL_MIN_SHIFT as usize + class);
-            // Keep at most one warm block for small classes (<= 1 MiB); release
-            // all expired multi-MiB blocks so idle large buffers don't pin ~128 MiB.
-            let min_keep = usize::from(cap <= (1 << 20));
-            while free.len() > min_keep
-                && free.front().is_some_and(|(_, at)| now.saturating_duration_since(*at) >= ttl)
+            // Preserve the newest small block in either pass.
+            let keep = usize::from(cap <= 1 << 20);
+            while self.bytes > floor && free.len() > keep
+                && free.front().is_some_and(|(_, at)| now.saturating_duration_since(*at) >= age)
             {
                 let (at, _) = free.pop_front().expect("nonempty size class");
                 self.bytes -= cap;
                 self.trimmed += 1;
                 expired.push((at, cap));
             }
+        };
+        for class in 0..POOL_CLASSES {
+            drain(class, ttl, 0);
         }
         if self.draining {
-            for (class, free) in self.free.iter_mut().enumerate().rev() {
-                let cap = 1 << (POOL_MIN_SHIFT as usize + class);
-                if cap < 1 << 20 || self.bytes <= LOW {
-                    break;
-                }
-                while self.bytes > LOW
-                    && free.len() > usize::from(cap == 1 << 20)
-                    && free.front().is_some_and(|(_, at)| now.saturating_duration_since(*at) >= AGE)
-                {
-                    let (at, _) = free.pop_front().expect("nonempty size class");
-                    self.bytes -= cap;
-                    self.trimmed += 1;
-                    expired.push((at, cap));
-                }
+            // Recover the most capacity per release, down to 1 MiB blocks.
+            for class in ((20 - POOL_MIN_SHIFT) as usize..POOL_CLASSES).rev() {
+                drain(class, AGE, LOW);
             }
             self.draining = self.bytes > LOW;
         }
@@ -582,10 +584,27 @@ pub(crate) fn trim_idle(now: std::time::Instant, ttl: std::time::Duration) {
     }
 }
 
-/// Idle blocks, idle bytes and blocks trimmed since startup.
-pub(crate) fn read_pool_summary() -> (usize, usize, u64) {
+pub(crate) struct ReadPoolSummary {
+    pub idle_blocks: usize,
+    pub idle_bytes: usize,
+    pub trimmed: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub missed_bytes: u64,
+}
+
+/// The counters approximate the same report boundary. The miss volume
+/// counts the size class capacity requested on misses, excluding reuse.
+pub(crate) fn read_pool_summary() -> ReadPoolSummary {
     let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    (pool.free.iter().map(VecDeque::len).sum(), pool.bytes, pool.trimmed)
+    ReadPoolSummary {
+        idle_blocks: pool.free.iter().map(VecDeque::len).sum(),
+        idle_bytes: pool.bytes,
+        trimmed: pool.trimmed,
+        hits: POOL_HITS.load(Relaxed),
+        misses: POOL_MISSES.load(Relaxed),
+        missed_bytes: pool.missed_bytes,
+    }
 }
 
 #[cfg(test)]
@@ -628,6 +647,18 @@ mod read_pool_idle_tests {
         assert_eq!(pool.expired(start + ttl, ttl, false), [(99, big_cap)]);
         assert_eq!(pool.bytes, 0);
         assert_eq!(pool.trimmed, 1);
+    }
+
+    #[test]
+    fn read_pool_miss_volume_counts_only_new_class_capacity() {
+        let (class, cap) = class_of(4097).unwrap();
+        let mut pool = Pool::new();
+        assert_eq!(pool.take(class, cap), None);
+        assert!(pool.give(class, cap, 1));
+        assert_eq!(pool.take(class, cap), Some(1));
+        assert_eq!(pool.missed_bytes, 8192);
+        assert_eq!(pool.take(class, cap), None);
+        assert_eq!(pool.missed_bytes, 16384);
     }
 
     #[test]
