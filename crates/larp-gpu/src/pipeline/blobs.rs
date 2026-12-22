@@ -2077,10 +2077,18 @@ mod driver_probe_tests {
         let before = DriverProbe::now();
         let mut spun = 0u64;
         let began = Instant::now();
-        while began.elapsed() < Duration::from_millis(40) {
-            spun = std::hint::black_box(spun.wrapping_add(1));
-        }
-        let after = DriverProbe::now();
+        // Windows counts thread time by clock ticks (15.6 ms) at which the
+        // thread runs. On a busy machine 40 ms can pass without one.
+        let after = loop {
+            let turn = Instant::now();
+            while turn.elapsed() < Duration::from_millis(40) {
+                spun = std::hint::black_box(spun.wrapping_add(1));
+            }
+            let now = DriverProbe::now();
+            if now.user_cpu_100ns > before.user_cpu_100ns || began.elapsed() > Duration::from_secs(10) {
+                break now;
+            }
+        };
         assert!(after.page_faults >= before.page_faults, "{before:?} {after:?}");
         assert!(after.user_cpu_100ns > before.user_cpu_100ns, "{before:?} {after:?}");
     }
