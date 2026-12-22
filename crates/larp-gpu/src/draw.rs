@@ -1773,6 +1773,8 @@ struct StaticViewStorage {
 
 impl Default for StaticViewStorage {
     fn default() -> Self {
+        #[cfg(feature = "diagnostics")]
+        static_view_stats::allocated();
         Self {
             generation: 1,
             sets: Box::new(std::array::from_fn(|_| StaticViewSet::default())),
@@ -1801,6 +1803,8 @@ impl StaticViewPool {
         if self.limit != 0 {
             let item = self.free.lock().unwrap_or_else(|e| e.into_inner()).pop();
             if let Some(item) = item {
+                #[cfg(feature = "diagnostics")]
+                static_view_stats::reused();
                 return item;
             }
         }
@@ -1818,13 +1822,17 @@ impl StaticViewPool {
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         if free.len() < self.limit {
             free.push(item);
+        } else {
+            #[cfg(feature = "diagnostics")]
+            static_view_stats::overflow();
         }
     }
 }
 
+static STATIC_VIEW_POOL: std::sync::OnceLock<StaticViewPool> = std::sync::OnceLock::new();
+
 fn static_view_pool() -> &'static StaticViewPool {
-    static POOL: std::sync::OnceLock<StaticViewPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| {
+    STATIC_VIEW_POOL.get_or_init(|| {
         // Zero retains the original list-local allocation for its next epoch.
         let limit = std::env::var("LARP_STATIC_VIEW_POOL")
             .ok()
@@ -1834,6 +1842,65 @@ fn static_view_pool() -> &'static StaticViewPool {
         tracing::info!(limit, "static views: idle CPU tables (LARP_STATIC_VIEW_POOL)");
         StaticViewPool::new(limit)
     })
+}
+
+/// Count only the two backing arrays. Descriptor heaps and resources stay
+/// with the lists. No counters or extra drop glue in the performance build.
+#[cfg(feature = "diagnostics")]
+pub(crate) mod static_view_stats {
+    use super::{STATIC_VIEW_CACHE_SETS, STATIC_VIEW_FAST_SETS, STATIC_VIEW_POOL, StaticViewFastSet, StaticViewSet, StaticViewStorage};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    const BYTES: u64 = (size_of::<StaticViewSet>() * STATIC_VIEW_CACHE_SETS
+        + size_of::<StaticViewFastSet>() * STATIC_VIEW_FAST_SETS) as u64;
+    static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+    static LIVE: AtomicU64 = AtomicU64::new(0);
+    static PEAK: AtomicU64 = AtomicU64::new(0);
+    static REUSED: AtomicU64 = AtomicU64::new(0);
+    static OVERFLOW: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn allocated() {
+        ALLOCATED.fetch_add(1, Relaxed);
+        PEAK.fetch_max(LIVE.fetch_add(1, Relaxed) + 1, Relaxed);
+    }
+
+    impl Drop for StaticViewStorage {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Relaxed);
+        }
+    }
+
+    pub(super) fn reused() {
+        REUSED.fetch_add(1, Relaxed);
+    }
+
+    pub(super) fn overflow() {
+        OVERFLOW.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn report() {
+        let Some(pool) = STATIC_VIEW_POOL.get() else { return };
+        let Ok(spare) = pool.free.try_lock() else { return };
+        let idle = spare.len() as u64;
+        let live = LIVE.load(Relaxed);
+        drop(spare);
+        let allocated = ALLOCATED.load(Relaxed);
+        tracing::info!(
+            target: "larp_gpu::static_views",
+            limit = pool.limit, idle, held = live.saturating_sub(idle),
+            live_bytes = live * BYTES, peak_bytes = PEAK.load(Relaxed) * BYTES,
+            allocated, allocated_bytes = allocated * BYTES,
+            reused = REUSED.load(Relaxed), overflow = OVERFLOW.load(Relaxed),
+            "static view CPU table capacity"
+        );
+    }
+
+    #[test]
+    fn static_view_capacity_matches_both_backing_arrays() {
+        let storage = StaticViewStorage::default();
+        let actual = size_of_val(&*storage.sets) + size_of_val(&*storage.fast_sets);
+        assert_eq!(BYTES, actual as u64);
+    }
 }
 
 impl StaticViewStorage {
