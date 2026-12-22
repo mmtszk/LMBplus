@@ -17,11 +17,16 @@ The local Zen 5 build reaches gameplay. The next milestone is a reproducible rel
 - [x] Trace warnings 820, 989 and 1356 and validate the [D3D12 fixes](#d3d12-warning-investigation) on the street and night route.
 - [x] [Check the street and night mesh PSOs](#street-and-night-mesh-pipelines) from D3D12 validation and make all three available at first use with the measured cache.
 
+### P1 measurements completed
+
+- [x] [Trace remaining mesh omissions](docs/p1-performance.md#validating-the-startup-list). Check the canal material on the second lap, both night keys and their neighboring frames. Replay the requests on D3D12 and compare release builds with empty histories.
+- [x] [Measure RAM and frame pacing](docs/p1-performance.md). Check table reuse, compiler collection, CPU scheduling, presentation latency, streaming, GPU and RT timing, and temporal reconstruction with controlled camera routes. Record residual risks and inconclusive results below.
+
 ### Next tasks in priority order
 
 - [ ] **P0 - Check the remaining D3D12 warnings.** Compare sRGB and linear view formats in `list.rs::clear_rtv` with the actual creation descriptors. For 1356, trace mixed submissions in `host.rs::send_groups` without removing layout transitions or signals. Recheck 989 when changing NVIDIA runtimes. Repeat the checks with the release profile and monitor the cost of copying zeros on large targets.
-- [ ] **P1 - Trace the remaining mesh omissions.** Use `draw.rs::note_dropped` to check unfamiliar keys and verify coverage with an empty history and a release build. Revisit the canal on the second lap and the night street with `LARP_TRACE_DIRECT_DROPS=1`. Check the canal character material and the recurring night keys `0ec4…b37e` and `b16c…596f` in adjacent frames before expanding the startup list.
-- [ ] **P1 - Measure memory and frame pacing.** Follow the [RAM, CPU, streaming and image quality checks](#remaining-work) with matched cache and camera conditions.
+- [ ] **P1 follow-up - Check descriptor lifetimes.** Trace GPU completion and later descriptor copies for the [remaining lifetime reports](docs/p1-performance.md#descriptor-lifetime-remains-open).
+- [ ] **P1 follow-up - Confirm the performance boundary.** Check [unfamiliar scenes, extended memory pressure, scheduling, physical latency and guide stability](#remaining-work) before widening the profile.
 - [ ] **P2 - Extend compatibility coverage.** Follow the [platform and packaging checks](#p2-compatibility-and-maintenance) before a wider release.
 
 ## P0 release blockers
@@ -119,6 +124,8 @@ The short PSO comparison is complete. The full baseline comparison and sustained
 
 ## P1 performance and image quality
 
+The [22 December P1 measurements](docs/p1-performance.md) supersede the earlier comparisons below for the current profile. With an empty history, the worst first-run interval was 376.37 ms on the baseline, 26.80 ms with 95 additions and 33.71 ms with the final 96. In three pairs with the 95 additions and a learned history, private working set fell by 392 MiB on average. Base FPS moved from 54.57 to 54.54 and 1% low from 41.06 to 40.92. Use [the remaining work table](#remaining-work) for current priorities.
+
 ### First-use pipeline observations
 
 On the RTX 5090, two runs of the same Zen 5 executable used separate copies of the initial cache. Both used the same three laps of five scripted scenes at 3440 by 1440, with HDR and RR enabled and frame generation off. A reconstructed the previous startup set. B added three shipped keys and two locally learned keys. The latter two remain local. The driver cache could carry over from A to B.
@@ -193,15 +200,18 @@ Use the optional [Windows display guard](tools/frame-report/README.md#check-disp
 
 ### Remaining work
 
-| Area and starting points | Evidence and next decision | How to verify |
+The [P1 report](docs/p1-performance.md) separates startup, repeated runs, diagnostic observations and visual checks. These are the next decisions after those measurements.
+
+| Area and starting points | Result | Next check |
 |---|---|---|
-| RAM · `crates/larp-gpu/src/draw.rs`, `State::resolve_static_views`, `StaticViewPool` | The optional 64-entry pool reduced table capacity in diagnostic runs. Small pools created allocation churn. Evaluate it separately from compiler collection and avoid sharing live descriptors. | Measure active and idle sets, allocation volume, private working set, commit and p99. Include wraparound, list reset and concurrent reuse tests. |
-| RAM · `apps/larp/src/main.rs`, `post_warmup_mimalloc_collect` and `pipeline/make.rs`, `CompileQueue::next` | Some compiler-owned memory stayed committed after warmup. Non-forcing collection is opt-in. Measure when the memory returns and whether new compilation requests wait. | Compare disabled and enabled with the same warm cache. Inspect worker completion, queue priority, load time and late stalls. Keep forced collection out of gameplay. |
-| CPU and 1% lows · `apps/larp/src/subrender.rs`, `lpt_ema_slot` and `lpt_exec_task`, `hooks.rs`, `phase_subrender_task` and `sysdep_worker_wait` | Phase-cost estimates collide for distinct tasks. RT work often finishes last. Compare separate histories, then profile the longest task before changing worker counts. | Correlate phase spans with long frames. Capture scheduler switches and ready intervals where ETW is available. Thread totals alone cannot identify concurrent physical cores. |
-| Presentation · `crates/larp-gpu/src/host.rs`, `pace_presents` and `Meter::report_second`, `reflex.rs` | One Reflex-off run was faster. Its end-to-end latency is unknown. Keep Boost in the current profile. | Compare identical workloads at fixed queue depth and record the time from simulation to completion. Use physical latency instrumentation for input-to-display claims. |
-| Streaming · `crates/larp-hle/src/modules/dstorage/inflate_cache.rs`, `Miss::decode`, `crates/larp-gpu/src/mips.rs`, `Memory::for_read` and `parts_by_slice` | The smaller zlib cache can increase repeated decompression. Two-hit admission and adaptive mip read-buffer retention still need live comparisons. | Report bytes decoded, hits by request size, queue p99, CPU time, resident mip detail and camera return-path stalls. Compare CPU and GPU detiling byte for byte. |
-| GPU and RT · `crates/larp-gpu/src/host/submit_batch.rs`, `rt.rs`, `pipeline/make.rs` | Late submission and first-use pipeline creation can leave the GPU waiting or skip draws. Distinguish application-cache hits from driver work. | Record queue timestamps, copy waits, draw omissions, pipeline creation time and DRED data. Recheck after a new binary and with a warm driver cache. |
-| RR and temporal stability · `crates/larp-gpu/src/dlss.rs`, `dispatch_recorded`, `list/thin.rs`, `finish_rr_prefix`, `rrraw.rs`, `input_binding` and `snapshot_source_layout` | Deferred translation made more glass and water guides available. Some raw motion samples were non-finite at night. The reflection motion probe remains diagnostic. | Match camera, exposure and weather. Review wet roads, glass, signs, foliage, disocclusion and fast turns in consecutive frames. Check guide ownership, dimensions, motion conventions and finite values before wiring new inputs. |
+| RAM · `crates/larp-gpu/src/draw.rs`, `State::resolve_static_views`, `StaticViewPool` | Reuse of empty CPU tables reduced allocation volume. The 64-table limit is local. Wrap, reset, overflow and concurrent reuse tests passed. | Stress varied content for longer periods. Correlate private commit, working set and table capacity with p99. Keep all live handles list-local. |
+| Descriptor lifetime · `shows.rs::gone`, `descriptor/host.rs::HostHeap::release`, `descriptor/stage.rs::static_view_cpu` | Reports occurred with and without the pool. All 3,236 slots in the extra probe had release markers. The completion serial lagged for 92. No reported bind named a destroyed resource. | Track queue completion and subsequent copies as well as named list entries. Retain the diagnostics until each slot's ownership is understood. |
+| Compiler memory · `apps/larp/src/main.rs::post_warmup_mimalloc_collect` and `pipeline/make.rs::CompileQueue::next` | All 15 worker callbacks completed in the idle window. The cleanup run did not isolate a persistent benefit. | Leave collection opt-in. Repeat with pressure on both queues and measure waiting requests arriving during a callback. |
+| CPU · `apps/larp/src/subrender.rs::lpt_ema_slot`, `lpt_exec_task`, `hooks.rs::phase_subrender_task` and `sysdep_worker_wait` | Separate estimates corrected collisions. Worker finish times were more dispersed on slow frames. | Profile phases 78 and 25 at `bvh::build`, `rt::record_jobs`, `list::execute_indirect` and `State::bind_stages`. Capture ETW ready intervals and context switches with the required privileges. |
+| Presentation · `host.rs::pace_presents`, `Meter::report_second`, `reflex.rs` | Disabling Reflex improved throughput in a short comparison and lengthened the simulation-to-GPU interval. Boost remains the primary profile. | Test physical click-to-display latency. Repeat asynchronous marker validation on a driver that accepts them. |
+| Streaming · `crates/larp-hle/src/modules/dstorage/inflate_cache.rs::Miss::decode`, `crates/larp-gpu/src/mips.rs::Memory::for_read` and `parts_by_slice` | Two-hit admission and earlier trimming remain opt-in. Both GPU detiling paths matched the CPU reference. | Repeat one change at a time on a longer return path. Check decode time, queue p99 and published detail per request size before changing retention. |
+| GPU and RT · `host/submit_batch.rs`, `rt.rs`, `draw.rs::note_dropped`, `pipeline/make.rs` | Late submission dominated list gaps. The enlarged list helped first use on the test route. Two indexed recipes were absent from the older cache. | Test unfamiliar routes and a new driver with existing native cache boundaries. Separate missing recipes from slow creation and collect DRED on any removal. |
+| RR and motion · `dlss.rs::dispatch_recorded`, `list/thin.rs::finish_rr_prefix`, `rrraw.rs::input_binding` and `snapshot_source_layout` | More complete guide coverage with deferred lists did not establish better temporal stability. | Recheck the street turn around steps 293–294 and the mismatched stamp on the turn at step 93. Verify layouts, reset state, occlusion, vectors and exposure before extending RR inputs. |
 
 ## P2 compatibility and maintenance
 
