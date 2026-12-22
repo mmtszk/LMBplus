@@ -16221,17 +16221,39 @@ fn describe(view: Option<&View>) -> String {
             u64::from(d[10]) | u64::from(d[11]) << 32
         ),
         // The first four values, as a colour rectangle's constants are.
-        Some(View::Constant(address, size))
-            if *size >= 16 && crate::texture::committed(*address as *const u8, 16) =>
-        {
+        Some(View::Constant(address, size)) if *size >= 16 => {
+            // Committed CPU pages may still contain the old values after a GPU takeover.
+            if crate::regions::touches_taken(*address as usize, 16) {
+                return format!("Constant({address:#x}, {size}) GPU-owned");
+            }
             // Read through the kernel, not in place.
             let mut bytes = [0u8; 16];
-            crate::host::read_into(*address as *const u8, &mut bytes);
+            let src = *address as *const u8;
+            if !crate::texture::committed(src, bytes.len()) || !crate::host::read_into(src, &mut bytes) {
+                return format!("Constant({address:#x}, {size}) unavailable");
+            }
             let v: [f32; 4] = std::array::from_fn(|i| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap_or_default()));
             format!("Constant({address:#x}, {size}) {v:?}")
         }
         Some(v) => format!("{v:?}").chars().take(60).collect(),
     }
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+fn describe_constant_skips_partial_gpu_ownership_until_release() {
+    let values = [1.0f32, 2.0, 3.0, 4.0];
+    let address = values.as_ptr() as usize;
+    let view = View::Constant(address as u64, 16);
+    let before = describe(Some(&view));
+    assert!(before.ends_with("[1.0, 2.0, 3.0, 4.0]"), "{before}");
+    // Only the last byte overlaps. A check for complete containment would miss it.
+    assert!(crate::regions::take(address + 15, 1));
+    let during = describe(Some(&view));
+    assert!(crate::regions::untake(address + 15));
+    assert!(during.ends_with("GPU-owned"), "{during}");
+    assert_eq!(describe(Some(&view)), before);
+    std::hint::black_box(&values);
 }
 
 /// The console's own primitive topologies.
