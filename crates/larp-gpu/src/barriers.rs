@@ -4044,7 +4044,7 @@ fn kept_once_retry<'a, T>(
 /// [`copy_zeros`]: a committed buffer as the system made it, which nothing
 /// writes. Made at the first successful call; failed allocations under VRAM
 /// pressure retry in a later frame.
-fn zero_texels() -> Option<&'static ID3D12Resource> {
+pub(crate) fn zero_texels() -> Option<&'static ID3D12Resource> {
     static ZEROS: std::sync::OnceLock<ID3D12Resource> = std::sync::OnceLock::new();
     static FAILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     kept_once_retry(&ZEROS, &FAILED, crate::frame::current(), || {
@@ -4122,16 +4122,19 @@ fn copy_zeros_cached(
     }
 }
 
-/// Fallback uncached copy-zero path for formats rejected by [`ZeroCopyPlan`].
-fn copy_zeros_fallback(
+/// Uncached zero fill, also used before a placed target has a HostTexture.
+/// Returns false if any footprint could not be recorded. A new target must
+/// never be published after an incomplete initialization.
+pub(crate) fn copy_zeros_fallback(
     list: &ID3D12GraphicsCommandList7,
     texture: &ID3D12Resource,
     desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
     sub: [u32; 6],
     zeros: &ID3D12Resource,
-) {
+) -> bool {
     use windows::Win32::Graphics::Direct3D12::*;
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else { return false };
+    let mut complete = true;
     let mips = u32::from(desc.MipLevels).max(1);
     let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize).max(1) };
     let (mip_range, slice_range) = clear_ranges(mips, slices, sub);
@@ -4140,6 +4143,7 @@ fn copy_zeros_fallback(
         // SAFETY: a plain query of the device for one subresource.
         unsafe { host.device.GetCopyableFootprints(desc, index, 1, 0, Some(&mut whole), None, None, None) };
         if whole.Footprint.RowPitch == 0 || u64::from(whole.Footprint.RowPitch) > ZERO_TEXELS {
+            complete = false;
             continue;
         }
         let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -4165,6 +4169,7 @@ fn copy_zeros_fallback(
             unsafe { list.CopyTextureRegion(&to, 0, y, z, &from, None) };
         }
     }
+    complete
 }
 
 #[cfg(test)]

@@ -6682,6 +6682,11 @@ AllocatorPimpl::~AllocatorPimpl()
     }
 }
 
+// larp: SDK headers without Device16 can still run on Agility 1.620.
+#ifndef __ID3D12Device16_INTERFACE_DEFINED__
+extern "C" HRESULT larp_d3d12ma_check_feature(ID3D12Device*, D3D12_FEATURE, void*, UINT);
+#endif
+
 HRESULT AllocatorPimpl::CheckFeatureSupport(D3D12_FEATURE feature, void* featureSupportData, UINT featureSupportDataSize) const
 {
 #ifdef __ID3D12Device16_INTERFACE_DEFINED__
@@ -6689,8 +6694,10 @@ HRESULT AllocatorPimpl::CheckFeatureSupport(D3D12_FEATURE feature, void* feature
     {
         return m_Device16->CheckFeatureSupport1(feature, featureSupportData, featureSupportDataSize, m_SDKVersion);
     }
-#endif
     return m_Device->CheckFeatureSupport(feature, featureSupportData, featureSupportDataSize);
+#else
+    return larp_d3d12ma_check_feature(m_Device, feature, featureSupportData, featureSupportDataSize);
+#endif
 }
 
 bool AllocatorPimpl::HeapFlagsFulfillResourceHeapTier(D3D12_HEAP_FLAGS flags) const
