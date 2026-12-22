@@ -8,6 +8,7 @@ Fixes ported from [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later)
 
 - Lighting: with the lighting phase split across threads, the part that lights reflections now waits until the first part has set up their shared views. Without a mirror on screen it could set them itself in the middle of its pass, which can make building glass flicker at night (VODKA `7de8424`, cause traced by @Baboi2).
 - Ray-traced local shadows: changes apply at the next start, as the menu already said. Turning them down to Low during play could corrupt memory. Turning them up from Low was already held back (@man4red, #5185 there).
+- Mouse: raw input taken by an overlay is taken back once the overlay lets go and the game has focus. Before, mouse look stayed on the slower window path until a restart (@Gaetarra, #4069 there).
 
 ## 0.9.2 - 2026-12-22
 

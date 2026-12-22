@@ -37,6 +37,8 @@ use feedback::{Feedback, Motors};
 mod taps;
 mod playstation;
 mod ps5_trigger;
+#[cfg(windows)]
+mod rawowner;
 pub(super) mod script;
 mod sdl;
 mod stats;
