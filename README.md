@@ -4,7 +4,7 @@
 
 The priorities are lower resident memory, consistent frame times in busy scenes, correct rendering and a reliable way back to a known configuration. LMBplus keeps the upstream executable names, configuration format and 0.8.1 compatibility identifier so the existing desktop launcher and F10 menu can work together.
 
-[Changes since the fork](CHANGELOG.md) · [TODO and roadmap](ROADMAP.md#todo) · [Runtime switches](docs/environment-variables.md) · [Original credits](CREDITS.md) · [GPL-3.0-or-later](LICENSE)
+[Changes since the fork](CHANGELOG.md) · [Measurements](docs/p1-performance.md) · [Runtime switches](docs/environment-variables.md) · [Original credits](CREDITS.md) · [GPL-3.0-or-later](LICENSE)
 
 > **P1 development build · 22 December 2026**
 >
@@ -65,7 +65,7 @@ $env:RUSTFLAGS = "-C target-cpu=znver5"
 cargo build --locked --profile release-znver5 -p larp
 ```
 
-Use a **copy** of a compatible 0.8.1 runtime directory for the supporting files. Keep its matching `bin/version.json`, `bin/D3D12/`, SDL3, presets and notices. Place independently obtained, compatible DLSS libraries in `bin/dlss/` when using the NVIDIA path. Keep the recorded runtime version consistent with the engine and select a CPU target supported by the machine.
+Use a **copy** of the LMBplus 0.9.0 package directory for the supporting files. Keep its matching `bin/version.json`, `bin/D3D12/`, SDL3, presets and notices. Place independently obtained, compatible DLSS libraries in `bin/dlss/` when using the NVIDIA path. Keep the recorded runtime version consistent with the engine and select a CPU target supported by the machine.
 
 | Build output | Destination in the separate runtime directory |
 |---|---|

@@ -395,7 +395,7 @@ A separate 95-key release run on the street and at night used the D3D12 Debug La
 | 1356, barrier-only work | 17 | Startup |
 | 820, optimized clear value | 2 | Day street |
 
-The [earlier investigation](../ROADMAP.md#d3d12-warning-investigation) describes the remaining paths. The Debug Layer and the engine's own descriptor lifetime checks are independent. Results on this machine do not establish support on AMD, Wine, other drivers, or long sessions.
+The Debug Layer and the engine's own descriptor lifetime checks are independent. Results on this machine do not establish support on AMD, Wine, other drivers, or long sessions.
 
 The final release executable with the 96th key and the packaged cache completed 1,920 moving frames with DRED and the Debug Layer enabled. It reported no errors, removal, RR fallback or missed commands. Of 52 warnings, 39 were ID 989, 11 were ID 1356 and two were ID 820. The counts varied between runs. Neither change to startup coverage fixes these warnings.
 

@@ -169,7 +169,8 @@ fn self_test() -> Result<()> {
         legacy::check_engine_version("v0.8.0").native_series() == Some((0, 8))
             && legacy::load_for("v0.8.0").is_ok()
             && legacy::load_for("v0.7.0").is_ok()
-            && legacy::load_for("v0.9.0").is_err()
+            && legacy::load_for("v0.9.0").is_ok()
+            && legacy::load_for("v0.10.0").is_err()
     );
     let mut v = Values::from([
         ("frame_generator".into(), "skodar".into()),

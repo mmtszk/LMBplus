@@ -6,7 +6,7 @@ pub const V06_V3: &str = "516ab4598a7ffec2cd3be7a88606a6dc07d7fd79845cc230afef5a
 pub const V06_ZEN: &str = "5d0e3b2dc0fe6e9b36a988041c08bc15e5d77393da1495e5be8fdcb29d0a4764";
 
 pub const REQUIREMENT: &str =
-    "This launcher requires a v0.8.x (or compatible v0.7.x or v0.6.x) runtime install.";
+    "This launcher requires a v0.9.x or v0.8.x (or compatible v0.7.x or v0.6.x) runtime install.";
 
 /// Parse an engine version tag (`"v0.7.0"`, `"0.7.1-rc1"`, `"v0.7"`, `"v0.6.3"`, etc.) into semver.
 pub fn parse_engine_version(tag: &str) -> Option<semver::Version> {
@@ -55,7 +55,8 @@ impl EngineCompat {
 
 pub fn check_engine_version(tag: &str) -> EngineCompat {
     match parse_engine_version(tag) {
-        Some(v) if v.major == 0 && v.minor == 8 => EngineCompat::V08(v),
+        // 0.9 keeps the 0.8 settings schema, cache epoch and shader set.
+        Some(v) if v.major == 0 && matches!(v.minor, 8 | 9) => EngineCompat::V08(v),
         Some(v) if v.major == 0 && v.minor == 7 => EngineCompat::V07(v),
         Some(v) if v.major == 0 && v.minor == 6 => EngineCompat::V06Legacy(v),
         _ => EngineCompat::Unsupported(tag.trim().to_string()),
@@ -286,7 +287,7 @@ mod tests {
             EngineCompat::Unsupported(_)
         ));
         assert!(matches!(
-            check_engine_version("v0.9.0"),
+            check_engine_version("v0.10.0"),
             EngineCompat::Unsupported(_)
         ));
         assert!(load_for("v0.7.0").is_ok());
@@ -330,6 +331,17 @@ mod tests {
             );
             assert_eq!(identify(tag, "title.exe", "anyhash"), None, "{tag}");
         }
+        for tag in ["v0.9.0", "0.9.1", "v0.9"] {
+            let compat = check_engine_version(tag);
+            assert!(matches!(compat, EngineCompat::V08(_)), "{tag}");
+            assert_eq!(compat.native_series(), Some((0, 9)), "{tag}");
+            assert!(load_for(tag).is_ok(), "{tag}");
+            assert_eq!(
+                identify(tag, "larp-znver5.exe", "anyhash"),
+                Some("znver5"),
+                "{tag}"
+            );
+        }
         for tag in ["v0.7.0", "v0.7.1", "0.7.2-rc1"] {
             let compat = check_engine_version(tag);
             assert!(matches!(compat, EngineCompat::V07(_)), "{tag}");
@@ -355,7 +367,7 @@ mod tests {
             );
             assert_eq!(identify(tag, "larp.exe", "anyhash"), None, "{tag}");
         }
-        for tag in ["v0.5.0", "v0.9.0", "1.0.0", "v1.8.0", "v0.80.0", "garbage"] {
+        for tag in ["v0.5.0", "v0.10.0", "1.0.0", "v1.8.0", "v0.80.0", "garbage"] {
             let compat = check_engine_version(tag);
             assert!(matches!(compat, EngineCompat::Unsupported(_)), "{tag}");
             assert!(!compat.is_native(), "{tag}");

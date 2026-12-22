@@ -2,14 +2,23 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
-## Unreleased - D3D12 and descriptor follow-up
+## 0.9.0 - 2026-12-22
+
+First LMBplus release with its own version number. It collects the work below since 0.8.1 RC1. Shader translation and the cache identifier are unchanged, so existing shader caches, settings and saves are kept.
+
+### Launcher
+
+- The launcher accepts 0.9.x runtimes alongside 0.8.x, 0.7.x and 0.6.x. It still refuses later series.
+- Shader replacement packs made for 0.8.x are moved to quarantine on 0.9.x, as with any other change of series.
+
+### D3D12 and descriptor follow-up
 
 - Clear sRGB targets through their optimized sRGB view when the title asks for exactly opaque black. The stored bytes are identical and warning 820 no longer appears in the hardware test. Other colors keep the title's view.
 - Added `LARP_DESCRIPTOR_LIFETIME` to diagnostics builds. It checks queue completion before descriptor slots are released and looks for later copies from released sources.
 - Fixed the direct present queue hardware test, which lost its device when the Debug Layer was enabled after the device had been created.
 - Documented the origin of the remaining 1356 messages and [new measurements](docs/p1-performance.md#performance-boundary-follow-up) on unfamiliar scenes and with a restricted card budget.
 
-## Unreleased - P1 rendering and memory
+### P1 rendering and memory
 
 - Added 96 keys to the built-in graphics startup list after checking repeated omissions, slow blocking requests and recipe availability. The last key covered the same mesh variant in both a control and a candidate. This takes the list from 2,409 to 2,505. No translated shaders, native cache keys or draw wait limits changed.
 - Added optional blocking PSO wait traces keyed by draw history. Worker cleanup reports when each callback finishes.
@@ -19,9 +28,9 @@ This log covers changes maintained by LMBplus. Earlier releases, authors and the
 - In diagnostics builds, `draw::describe` checks the whole 16-byte range before displaying constant values. Partial GPU ownership yields an ownership label. Failed reads no longer appear as zero values. Added a regression test for ownership of the final byte and subsequent release.
 - Restored the existing Zen 5 function-boundary regression check by keeping a function's attributes together. See [measurements and limitations](docs/p1-performance.md) for what changed on the test computer.
 
-## Unreleased - D3D12 warnings
+### D3D12 warnings
 
-- Add three street and night mesh PSO keys to the built-in draw history. With cached recipes, the renderer can prepare these pipelines before their first draw. See [first-use checks](ROADMAP.md#street-and-night-mesh-pipelines).
+- Add three street and night mesh PSO keys to the built-in draw history. With cached recipes, the renderer can prepare these pipelines before their first draw.
 - Use versioned feature checks for the texture allocator when the build headers lack Device16.
 - Preserve the optimized clear color of placed targets while initializing their contents to zero.
 - Skip isolated replays of global waits on the graphics queue while preserving fence signals, mixed command lists and timestamp instrumentation.
@@ -54,7 +63,7 @@ Compared with the [first LMBplus build](https://github.com/mmtszk/LMBplus/commit
 - Simulated a live world for settings acknowledgements, including generated frame counts. Real request parsing, deduplication, delayed acknowledgement and timeout checks still run.
 - Serialized the two tests that publish to the same mismatch diagnostic. Added Windows executable discovery and a Windows Kits fallback to the structural shader tests.
 - Isolated launcher tests from the installed GPU, configured pagefile, running Steam client and unrelated test installations. Added a check for same-root contention and successful retry. The shipping launch mutex and real Steam client checks remain in place.
-- Added a restart test for all three camera values in both the legacy F10 store and the unified configuration. The [validation notes](ROADMAP.md#p0-release-blockers) distinguish automated checks from gameplay observations.
+- Added a restart test for all three camera values in both the legacy F10 store and the unified configuration. Automated checks and gameplay observations are recorded separately.
 
 ## 2026-12-21 · First LMBplus development build
 
@@ -91,7 +100,7 @@ Compared with the [first LMBplus build](https://github.com/mmtszk/LMBplus/commit
 
 The tested profile combines existing `LARP_SHED_DXIL=1`, `LARP_KEEP_DRAWN_PIPELINES=1` and `LARP_INFLATE_CACHE_MB=384` with the new `bakes` policy. It keeps DLSS Balanced, raw Ray Reconstruction, Reflex Boost and HDR. Frame Generation, optional table pooling, compiler-worker collection, two-hit cache admission and deferred list translation remain disabled.
 
-The private package contains separate startup and rollback paths. The [README](README.md#validation-and-measured-results) distinguishes measured intermediate results from the final gameplay check. The [roadmap](ROADMAP.md) tracks validation requirements, platform coverage and sustained performance verification.
+The private package contains separate startup and rollback paths. The [README](README.md#validation-and-measured-results) distinguishes measured intermediate results from the final gameplay check.
 
 ### Compatibility boundaries
 
