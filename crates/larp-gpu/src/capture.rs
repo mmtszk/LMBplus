@@ -722,7 +722,57 @@ pub(crate) fn readback_words(buffer: &ID3D12Resource, placed: &D3D12_PLACED_SUBR
     words
 }
 
-/// Saves a frame read back by [`read_back`] (8-bit color only).
+/// Build an SDR preview of a presented HDR10 image. The source starts at
+/// the footprint offset. The final row need not include trailing padding.
+fn hdr_preview(
+    f: D3D12_SUBRESOURCE_FOOTPRINT,
+    rows: &[u8],
+    (paper, peak): (f32, f32),
+) -> Option<(u32, u32, Vec<u8>)> {
+    if !crate::hdrshot::is_hdr10_format(f.Format) {
+        return None;
+    }
+    let placed = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: 0, Footprint: f };
+    rgba32_read_range(&placed, rows.len() as u64)?;
+    crate::hdrshot::sdr_picture(
+        rows,
+        f.Width as usize,
+        f.Height as usize,
+        f.RowPitch as usize,
+        f.Format,
+        paper,
+        peak,
+        (f.Width as usize / 2).max(1),
+    )
+}
+
+#[test]
+fn hdr_preview_handles_padded_rows_pq_and_the_last_visible_texel() {
+    let mut f = D3D12_SUBRESOURCE_FOOTPRINT {
+        Width: 4, Height: 2, Depth: 1, RowPitch: 256, Format: DXGI_FORMAT_R10G10B10A2_UNORM,
+    };
+    let mut rows = vec![0xff; 256 + 16];
+    let white = crate::hdr::pq_word([255; 3], 203.0).to_le_bytes();
+    for at in [0, 256] {
+        rows[at..at + 8].fill(0);
+        rows[at + 8..at + 12].copy_from_slice(&white);
+        rows[at + 12..at + 16].copy_from_slice(&white);
+    }
+    let nits = (203.0, 1000.0);
+    let (w, h, rgb) = hdr_preview(f, &rows, nits).unwrap();
+    assert_eq!((w, h, rgb.len()), (2, 1, 6));
+    assert_eq!(&rgb[..3], &[0; 3]);
+    assert!(rgb[3..].iter().all(|c| (180..=205).contains(c)));
+    assert!(hdr_preview(f, &rows[..271], nits).is_none());
+    f.Format = DXGI_FORMAT_R10G10B10A2_TYPELESS;
+    assert_eq!(hdr_preview(f, &rows, nits).unwrap().2, rgb);
+    f.Format = DXGI_FORMAT_R10G10B10A2_UINT;
+    assert!(hdr_preview(f, &rows, nits).is_none());
+    f.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    assert!(hdr_preview(f, &rows, nits).is_none());
+}
+
+/// Saves an SDR frame or an HDR10 frame tone mapped with the screenshot settings.
 #[inline(never)]
 pub(crate) fn save_read_back(
     frame: u64,
@@ -731,24 +781,44 @@ pub(crate) fn save_read_back(
 ) {
     let f = footprint.Footprint;
     let bgra = match f.Format {
-        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
-        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
+        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(false),
+        DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => Some(true),
+        format if crate::hdrshot::is_hdr10_format(format) => None,
         other => {
-            tracing::warn!(format = other.0, "capture: picture not saved; not 8-bit colour");
+            tracing::warn!(format = other.0, "capture: unsupported picture format");
             return;
         }
     };
     let mut data = std::ptr::null_mut();
     // SAFETY: submission has completed. The checked range covers every RGBA
     // texel but does not require unused bytes beyond the last row.
-    unsafe {
+    let preview = unsafe {
         let Some(range) = rgba32_read_range(footprint, buffer.GetDesc().Width) else { return };
         if buffer.Map(0, Some(&range), Some(&mut data)).is_err() {
             return;
         }
         let rows = std::slice::from_raw_parts(data.cast::<u8>().add(range.Begin), range.End - range.Begin);
-        save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        let preview = if let Some(bgra) = bgra {
+            save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+            None
+        } else {
+            hdr_preview(f, rows, crate::hdrshot::active_hdr_nits())
+        };
         buffer.Unmap(0, Some(&D3D12_RANGE::default()));
+        preview
+    };
+    if let Some((w, h, rgb)) = preview
+        && let Some(folder) = folder()
+    {
+        let path = folder.join(format!("frame-{frame}.png"));
+        let write = move || {
+            if let Err(error) = write_png(&path, w, h, rgb) {
+                tracing::warn!(%error, path = %path.display(), "capture: picture not saved");
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("capture".into()).spawn(write) {
+            tracing::warn!(%error, "capture: picture not saved, no thread for it");
+        }
     }
 }
 

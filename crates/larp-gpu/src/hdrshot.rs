@@ -74,7 +74,7 @@ fn folder() -> Option<std::path::PathBuf> {
 
 /// Whether `format` is an HDR10 10:10:10:2 texture (accepting `TYPELESS`, which
 /// title HUD-less render targets commonly carry before swap-chain view aliasing, #94).
-fn is_hdr10_format(format: DXGI_FORMAT) -> bool {
+pub(crate) fn is_hdr10_format(format: DXGI_FORMAT) -> bool {
     matches!(format, DXGI_FORMAT_R10G10B10A2_UNORM | DXGI_FORMAT_R10G10B10A2_TYPELESS)
 }
 
