@@ -6800,8 +6800,7 @@ impl State {
         let pso = p.bound_pso(raw_token);
         let changed_pipeline = self.host_pipeline != pso.as_raw() as usize;
         if changed_pipeline {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(pso) };
+            p.set_on(l, pso);
             self.host_pipeline = pso.as_raw() as usize;
             self.host_depth_bias = None;
             // The title may release the pipeline before it submits the list.
@@ -8978,10 +8977,10 @@ impl State {
         // verified guard profile. The aligned predicate slot remains live.
         unsafe {
             list.list.SetPredication(&slot, offset, D3D12_PREDICATION_OP_NOT_EQUAL_ZERO);
-            list.list.SetPipelineState(&twin.pso);
+            p.set_on(&list.list, &twin.pso);
             command();
             list.list.SetPredication(&slot, offset, D3D12_PREDICATION_OP_EQUAL_ZERO);
-            list.list.SetPipelineState(bound_pso);
+            p.set_on(&list.list, bound_pso);
             command();
             list.list.SetPredication(None::<&ID3D12Resource>, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
         }
