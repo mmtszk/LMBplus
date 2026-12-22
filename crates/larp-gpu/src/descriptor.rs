@@ -708,6 +708,23 @@ fn filter_ended_in_list(list: &[(View, u32)], candidates: &[(u32, u32, u32)]) ->
     ended
 }
 
+/// Match the same heap incarnation as release_dynamic. A heap that
+/// disappeared between recording and landing cannot prove completion.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn trace_dynamic_completion((heap, paging_id): (usize, u64), first: u32, n: u32, complete: bool) {
+    // The relay must not wait behind registration just to sample a slot.
+    let Ok(heaps) = SHADER_HEAPS.ranges.try_read() else { return };
+    if let Some((_, _, title)) = heaps.iter().find(|h| heap_at(&h.2) == heap)
+        && let Some(Some(host)) = title.host.get()
+        && host.paging_id() == paging_id
+        && let Some(offset) = first.checked_sub(host.dynamic_base())
+        && offset < host.dynamic_count()
+        && n <= host.dynamic_count() - offset
+    {
+        crate::shows::landed((0..n).map(|i| host.cpu(first + i).ptr), complete);
+    }
+}
+
 /// Gives back dynamic slots of the host heap behind the title heap at
 /// `heap`, if that heap still exists.
 pub(crate) fn release_dynamic((heap, paging_id): (usize, u64), first: u32, n: u32) {

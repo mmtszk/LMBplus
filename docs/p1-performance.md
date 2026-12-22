@@ -285,6 +285,19 @@ The five-scene probe finished 2,502 moving frames without device removal, RR fal
 
 The probe tagged release intent before returning storage to the allocator. A host serial is shared across work and cannot identify the last GPU use of an individual descriptor. These measurements do not prove a use-after-free or exclude one. Match descriptor copies and final list submission to queue-specific completion fences before changing lifetime tracking. This validation remains open. The additional tracing was confined to the probe.
 
+### Descriptor lifetime follow-up
+
+`LARP_DESCRIPTOR_LIFETIME=1` in a diagnostics build now records, for each descriptor write, whether the queue fence behind its list had been reached before the slot was given back. It also checks every source of a staged or static descriptor copy. It observes only and never changes when a slot is freed.
+
+| Run | Destruction reports | Slots | List slots, fence reached | CPU shadow entries | Copy sources checked |
+|---|---:|---:|---:|---:|---:|
+| Short route, RR off | 138 | 708 | 522 | 186 | 40.9 M |
+| Short route, Debug Layer, RR off | 134 | 250 | 77 | 173 | 47.2 M |
+| Short route, Debug Layer, RR on | 151 | 245 | 51 | 194 | 38.8 M |
+| Seven unfamiliar scenes, RR on | 378 | 2,982 | 2,660 | 322 | 86.0 M |
+
+No slot was unreleased, unsampled or released before its fence. No copy read a released or destroyed source and no bind named a destroyed resource. The GPU does not read the CPU shadow entries directly, and the copy check covers them. Copy counts are lower bounds because they are logged at intervals. The reports therefore describe retired descriptors on these routes, and lifetime tracking is unchanged. T4 submissions are excluded from the completion sample, and four short runs cannot cover every path.
+
 ### Diagnostic constant reads
 
 The same probe produced 36 rate-limited log entries for a different error. They all came from `draw::describe` reading a 16-byte constant preview from CPU memory after GPU takeover. The last logged threshold was 16,777,216 reads. This function exists only in diagnostics builds. The gameplay executables were built from `84580a3` without it.
@@ -330,6 +343,48 @@ At steps 293–295, foreground leaves and branches crossed the camera and occlud
 
 The additional Zen 5 run reported **four non-finite motion samples in one analyzed night frame** at step 564. Motion coverage was 85.07% in that frame. The three presentations immediately before and after each reported zero non-finite samples. The color counter stayed at zero. The first saved preview of that burst came one presentation later. The x64 motion pass recorded no non-finite motion in the analyzed intervals. Several runs had additional non-finite values in excluded reset frames. The earlier three-way comparison uses only analyzed motion frames and cannot rule out this separate event. Keep the optional reflection motion input disconnected while tracing the source.
 
+## Performance boundary follow-up
+
+These runs used the same computer and driver, the reference profile and a new route: hills, airport, desert at dusk, forest, town at night in rain, pier and a street. None of the scenes except the street appears in the earlier routes. Each run had a fresh copy of one warmed cache, and runs were sequential on an otherwise idle computer. The baseline is close to `84580a3`. The candidate adds the opaque black clear fix.
+
+The game showed a black screen for about two seconds during the first scene in every run, which makes its rate meaningless. The first scene is excluded everywhere below.
+
+### Unfamiliar scenes and scheduling
+
+Order: baseline, candidate, candidate, baseline, separate costs, candidate, candidate, separate costs. Values are means with the observed range.
+
+| Measurement | Baseline (2) | Candidate (4) | Candidate with `LARP_LPT_SEPARATE_COSTS=1` (2) |
+|---|---:|---:|---:|
+| Presented FPS | 78.62 [78.27–78.96] | 78.26 [77.59–78.78] | 78.34 [78.11–78.58] |
+| 1% low (FPS) | 51.42 [50.26–52.58] | 51.53 [51.01–52.33] | 51.63 [51.34–51.91] |
+| p99 (ms) | 18.52 [18.20–18.83] | 18.53 [18.30–18.77] | 18.38 [18.17–18.59] |
+| Longest interval (ms) | 22.77 [22.48–23.07] | 22.47 [21.36–23.44] | 22.44 [22.31–22.58] |
+| Simulation steps per second | 77.54 | 77.37 | 77.29 |
+
+The differences are within the spread between runs. Neither the clear fix nor separate cost estimates changed throughput, so separate costs stay off by default. No presented interval exceeded 33.3 ms. Missed direct commands during motion were 0 or 4 per run. The first visit to the route, made before the cache was warmed and while builds were running, missed 46 and is not scored.
+
+Presentation and simulation differ on the pier. It presented about 5% more frames than it simulated, and its slowest simulation steps took 34 to 49 ms while presented intervals stayed under 24 ms. This occurred on both builds. The cause is not known.
+
+### Restricted card budget
+
+Each run made three laps of the route, about six minutes including startup.
+
+| Run | Presented FPS by lap | Local memory by lap (MiB) | Private commit by lap (MiB) | Raw guides |
+|---|---:|---:|---:|---|
+| No limit | 78.2 / 76.4 / 75.6 | 12,635 / 12,887 / 12,878 | 25,883 / 26,197 / 26,106 | on |
+| `--card-budget 10000` | 81.0 / 78.7 / 78.8 | 10,310 / 10,314 / 10,305 | 23,446 / 23,552 / 23,624 | **off** |
+| `--card-budget 10000`, `LARP_ALIAS_SHARE=0` | 78.4 / 76.3 / 76.0 | 11,208 / 11,215 / 11,209 | 24,038 / 24,160 / 24,145 | on |
+
+Below 10,240 MB the renderer shares alias memory by default. Sharing disables the raw reflection guides, logged only as `reason=alias_pool_shared`. The second row is therefore a different image workload and is not a speedup. With the guides on, the smaller budget matched the unlimited run. Neither restricted run stayed under 10,000 MB. The budget is a target and the excess was 3% and 12%. Local memory did not grow after the first lap with a limit, or after the second without one. There were no errors, device removal or full RR fallback. Texture detail was not compared. Each configuration ran once.
+
+### Guide stability
+
+One run enabled `LARP_MV_FLICKER=1`. After the first scene it analyzed 2,427 frames with no non-finite motion samples and no black frames. All 52 event frames were in the rainy night town, where moving lights and rain can trigger them. In every scored run and in this one, all sampled stamp verdicts matched. The longer unlimited run logged 3 mismatches in 62 samples, and raw use was off in all three. Water guide records rejected for an undefined layout numbered 62 to 90 per run, against about 4,300 captured. This does not cover the earlier night sample with four non-finite values.
+
+### Not measured
+
+Physical click-to-display latency needs a high-speed camera or a photodiode. Sessions of an hour or more, other adapters and ETW scheduling traces were not run.
+
 ## Release validation
 
 A separate 95-key release run on the street and at night used the D3D12 Debug Layer and DRED. It covered 1,923 moving frames and closed normally. No D3D12 errors, device removal, RR fallback or direct omissions were observed. The Debug Layer logged 67 warnings. This run used the 64-table profile and the earlier learned snapshot, before the final two night variants were added locally.
@@ -357,6 +412,12 @@ The workspace compiled with the diagnostics feature. The final library and appli
 An additional filtered run passed 50 GPU cases with DRED and debug settings, including the adapter, driver and PIX cache boundary test. It overlaps the GPU library total. Three diagnostics tests covered the preview and ownership tracking. Earlier hardware checks exercised two detiling cases and three RT scratch barrier and compaction cases. The native Reflex test returned timing reports. Its asynchronous path remains unverified.
 
 An earlier full workspace attempt required reruns. The Zen 5 function boundary check failed before a source layout fix and passed afterward. The slow unoptimized shader library run was stopped. A release rerun passed 778 tests with nine ignored using the local shader corpus. There was no single complete green workspace test run at the final revision. Scripted gameplay, GPU debug runs and the extra instrumented probes are separate checks. They do not establish long-session stability or behavior on other drivers and platforms.
+
+### Follow-up test runs
+
+On the final follow-up source, the GPU library passed 2,469 tests with one failure and 126 ignored, the application passed 473 with 4 ignored and the HLE library passed 874 with 7 ignored. The failure is `rr_raw_siblings_match_the_stock_abi_for_every_keep_mask`, which needs the private shader corpus. The hardware tests for the opaque black clear and the direct present queue passed with the Debug Layer. `cargo check --workspace --features diagnostics` passed. Launcher and shader library tests were not rerun.
+
+An earlier parallel run of the GPU library aborted twice with a panic in a thread-local destructor, where `allocators::allocator_recycle_on` first writes to the log. This follow-up does not touch that code. It did not recur in the final run and is not fixed.
 
 ## Reproducing a comparison
 

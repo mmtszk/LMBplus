@@ -838,6 +838,9 @@ mod tests {
             CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory4,
         };
 
+        // Accounting reaches the host lazily. With LARP_D3D12_DEBUG that turns the
+        // debug layer on, which removes every device made earlier in the process.
+        let _ = crate::host::host();
         // SAFETY: Create and retain all queues, descriptors, lists and resources
         // through the fenced submissions. The target is an ordinary offscreen
         // texture, so it can be read back from GRAPHICS after PresentQueue writes it.

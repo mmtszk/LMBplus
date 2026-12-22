@@ -2,6 +2,13 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## Unreleased - D3D12 and descriptor follow-up
+
+- Clear sRGB targets through their optimized sRGB view when the title asks for exactly opaque black. The stored bytes are identical and warning 820 no longer appears in the hardware test. Other colors keep the title's view.
+- Added `LARP_DESCRIPTOR_LIFETIME` to diagnostics builds. It checks queue completion before descriptor slots are released and looks for later copies from released sources.
+- Fixed the direct present queue hardware test, which lost its device when the Debug Layer was enabled after the device had been created.
+- Documented the origin of the remaining 1356 messages and [new measurements](docs/p1-performance.md#performance-boundary-follow-up) on unfamiliar scenes and with a restricted card budget.
+
 ## Unreleased - P1 rendering and memory
 
 - Added 96 keys to the built-in graphics startup list after checking repeated omissions, slow blocking requests and recipe availability. The last key covered the same mesh variant in both a control and a candidate. This takes the list from 2,409 to 2,505. No translated shaders, native cache keys or draw wait limits changed.

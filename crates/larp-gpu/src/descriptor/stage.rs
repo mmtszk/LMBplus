@@ -378,6 +378,8 @@ fn make_staged_descriptor(
             crate::directslab::capture_view_lease(|| super::host::make(view, sh_at));
         if let Some((ref resource, _)) = made {
             if let Some(h) = crate::host::host() {
+                #[cfg(feature = "diagnostics")]
+                crate::shows::copied_from(&[sh_at]);
                 // SAFETY: `sh_at` is an initialized CPU-only descriptor slot and `gpu_at`
                 // is the corresponding shader-visible staging slot.
                 unsafe {
@@ -424,6 +426,13 @@ impl Drop for Staged {
     fn drop(&mut self) {
         if let Some(heap) = heap() {
             heap.slot_meta[self.slot as usize].store(0, Relaxed);
+            #[cfg(feature = "diagnostics")]
+            {
+                crate::shows::releasing(std::iter::once(cpu(heap, self.slot).ptr), false);
+                if let Some(shadow) = shadow_cpu(heap, self.slot) {
+                    crate::shows::releasing(std::iter::once(shadow.ptr), true);
+                }
+            }
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).push(self.slot);
         }
         // A running submission may still read it.
@@ -638,6 +647,11 @@ impl Drop for Ended {
                 super::host::write_shift(heap.shifts.as_deref(), f.index, 0);
                 heap.framed[f.slot as usize].store(std::ptr::null_mut(), Relaxed);
                 heap.slot_meta[f.slot as usize].store(0, Relaxed);
+            }
+            #[cfg(feature = "diagnostics")]
+            {
+                crate::shows::releasing(slots.iter().map(|&s| cpu(heap, s).ptr), false);
+                crate::shows::releasing(slots.iter().filter_map(|&s| shadow_cpu(heap, s).map(|h| h.ptr)), true);
             }
             heap.free.lock().unwrap_or_else(|e| e.into_inner()).extend(slots);
         }
