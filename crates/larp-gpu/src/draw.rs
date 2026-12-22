@@ -18380,6 +18380,43 @@ mod nvapi_views_tests {
     }
 
     #[test]
+    fn concurrent_static_view_lists_never_share_live_tables_or_revive_old_handles() {
+        let pool = StaticViewPool::new(4);
+        let start = std::sync::Barrier::new(8);
+        let live = std::sync::Mutex::new(std::collections::HashSet::new());
+        std::thread::scope(|scope| {
+            for id in 0..8 {
+                let (pool, start, live) = (&pool, &start, &live);
+                scope.spawn(move || {
+                    let life = StaticViewLife { heap: (0x1234, 3), ..Default::default() };
+                    let keys = [ResolvedSlotKey::Staged(42)];
+                    let key = StaticViewFastKey::default();
+                    start.wait();
+                    for epoch in 0..128 {
+                        let storage = pool.take();
+                        let tag = storage.sets.as_ptr() as usize;
+                        assert!(live.lock().unwrap().insert(tag));
+                        let mut cache = StaticViewTableCache { storage: Some(storage), ..Default::default() };
+                        assert_eq!(cache.lookup(5, life, &[], &keys), None);
+                        assert_eq!(cache.fast_lookup(9, life, key), None);
+                        let handle = 1 + id * 128 + epoch;
+                        cache.insert(5, life, &[], &keys, handle);
+                        cache.fast_insert(9, life, key, handle);
+                        std::thread::yield_now();
+                        assert_eq!(cache.lookup(5, life, &[], &keys), Some(handle));
+                        assert_eq!(cache.fast_lookup(9, life, key), Some(handle));
+                        assert!(live.lock().unwrap().remove(&tag));
+                        cache.clear_with(pool);
+                        assert!(cache.storage.is_none());
+                    }
+                });
+            }
+        });
+        assert!(live.into_inner().unwrap().is_empty());
+        assert!(pool.free.into_inner().unwrap().len() <= 4);
+    }
+
+    #[test]
     fn static_view_pool_bounds_idle_storage_and_preserves_the_disabled_path() {
         let off = StaticViewPool::new(0);
         let mut a = Some(off.take());

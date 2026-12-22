@@ -2405,7 +2405,10 @@ impl CompileQueue {
             // queue lock, then check for work submitted while the hook ran.
             if let Some(cleanup) = queue.worker_cleanup.get_mut(worker).and_then(Option::take) {
                 drop(queue);
+                let start = std::time::Instant::now();
                 cleanup();
+                let elapsed_us = start.elapsed().as_micros() as u64;
+                tracing::info!(worker, elapsed_us, "pipelines: idle worker cleanup finished");
                 queue = self.lock();
                 continue;
             }
