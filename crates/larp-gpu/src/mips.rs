@@ -482,11 +482,12 @@ struct Pool {
     free: [VecDeque<(usize, std::time::Instant)>; POOL_CLASSES],
     bytes: usize,
     trimmed: u64,
+    draining: bool,
 }
 
 impl Pool {
     const fn new() -> Pool {
-        Pool { free: [const { VecDeque::new() }; POOL_CLASSES], bytes: 0, trimmed: 0 }
+        Pool { free: [const { VecDeque::new() }; POOL_CLASSES], bytes: 0, trimmed: 0, draining: false }
     }
 
     /// A block of `class` given back before.
@@ -512,7 +513,14 @@ impl Pool {
         true
     }
 
-    fn expired(&mut self, now: std::time::Instant, ttl: std::time::Duration) -> Vec<(usize, usize)> {
+    fn expired(&mut self, now: std::time::Instant, ttl: std::time::Duration, adaptive: bool) -> Vec<(usize, usize)> {
+        // A burst of reads may leave the pool nearly full for a minute.
+        // On the reaper only, shorten retention for large idle blocks until
+        // the pool falls below the low watermark. Normal expiry always wins.
+        const HIGH: usize = 96 << 20;
+        const LOW: usize = 64 << 20;
+        const AGE: std::time::Duration = std::time::Duration::from_secs(10);
+        self.draining = adaptive && (self.bytes > HIGH || (self.draining && self.bytes > LOW));
         let mut expired = Vec::new();
         for (class, free) in self.free.iter_mut().enumerate() {
             let cap = 1 << (POOL_MIN_SHIFT as usize + class);
@@ -528,6 +536,24 @@ impl Pool {
                 expired.push((at, cap));
             }
         }
+        if self.draining {
+            for (class, free) in self.free.iter_mut().enumerate().rev() {
+                let cap = 1 << (POOL_MIN_SHIFT as usize + class);
+                if cap < 1 << 20 || self.bytes <= LOW {
+                    break;
+                }
+                while self.bytes > LOW
+                    && free.len() > usize::from(cap == 1 << 20)
+                    && free.front().is_some_and(|(_, at)| now.saturating_duration_since(*at) >= AGE)
+                {
+                    let (at, _) = free.pop_front().expect("nonempty size class");
+                    self.bytes -= cap;
+                    self.trimmed += 1;
+                    expired.push((at, cap));
+                }
+            }
+            self.draining = self.bytes > LOW;
+        }
         expired
     }
 }
@@ -542,7 +568,13 @@ pub(crate) fn trim_idle(now: std::time::Instant, ttl: std::time::Duration) {
     if !crate::perf_flags::mips_read_pool() {
         return;
     }
-    let expired = POOL.lock().unwrap_or_else(|e| e.into_inner()).expired(now, ttl);
+    static ADAPTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let adaptive = *ADAPTIVE.get_or_init(|| {
+        let on = std::env::var("LARP_MIPS_ADAPTIVE_TRIM").as_deref() == Ok("1");
+        tracing::info!(on, "mips: shorten large idle buffer retention (LARP_MIPS_ADAPTIVE_TRIM)");
+        on
+    });
+    let expired = POOL.lock().unwrap_or_else(|e| e.into_inner()).expired(now, ttl, adaptive);
     for (at, cap) in expired {
         let layout = std::alloc::Layout::from_size_align(cap, MEMORY_ALIGN).expect("a class's layout");
         // SAFETY: the pool owned this idle allocation, made with this class's layout.
@@ -571,15 +603,15 @@ mod read_pool_idle_tests {
         assert!(pool.give_at(small, small_cap, 1, start));
         assert!(pool.give_at(small, small_cap, 2, start));
         assert!(pool.give_at(large, large_cap, 3, start));
-        assert!(pool.expired(start + ttl - Duration::from_millis(1), ttl).is_empty());
+        assert!(pool.expired(start + ttl - Duration::from_millis(1), ttl, false).is_empty());
 
         assert_eq!(pool.take(small, small_cap), Some(2));
         assert_eq!(pool.bytes, small_cap + large_cap);
         assert!(pool.give_at(small, small_cap, 2, start + ttl));
-        assert_eq!(pool.expired(start + ttl, ttl), [(1, small_cap)]);
+        assert_eq!(pool.expired(start + ttl, ttl, false), [(1, small_cap)]);
         assert_eq!(pool.bytes, small_cap + large_cap);
         assert_eq!(pool.trimmed, 1);
-        assert!(pool.expired(start + ttl * 2, ttl).is_empty());
+        assert!(pool.expired(start + ttl * 2, ttl, false).is_empty());
         assert_eq!(pool.take(small, small_cap), Some(2));
         assert_eq!(pool.take(large, large_cap), Some(3));
         assert_eq!(pool.bytes, 0);
@@ -592,10 +624,59 @@ mod read_pool_idle_tests {
         let ttl = Duration::from_secs(60);
         let (big, big_cap) = class_of(4 << 20).unwrap();
         assert!(pool.give_at(big, big_cap, 99, start));
-        assert!(pool.expired(start + ttl - Duration::from_millis(1), ttl).is_empty());
-        assert_eq!(pool.expired(start + ttl, ttl), [(99, big_cap)]);
+        assert!(pool.expired(start + ttl - Duration::from_millis(1), ttl, false).is_empty());
+        assert_eq!(pool.expired(start + ttl, ttl, false), [(99, big_cap)]);
         assert_eq!(pool.bytes, 0);
         assert_eq!(pool.trimmed, 1);
+    }
+
+    #[test]
+    fn large_idle_blocks_drain_in_stages_only_after_the_high_watermark() {
+        let start = std::time::Instant::now();
+        let ttl = std::time::Duration::from_secs(60);
+        let age = std::time::Duration::from_secs(10);
+        let (c, cap) = class_of(32 << 20).unwrap();
+        let mut pool = Pool::new();
+        for id in 1..=3 {
+            assert!(pool.give_at(c, cap, id, start));
+        }
+        assert!(pool.expired(start + age, ttl, true).is_empty());
+        assert_eq!(pool.take(c, cap), Some(3));
+        assert_eq!(pool.take(c, cap), Some(2));
+        for id in 4..=6 {
+            assert!(pool.give_at(c, cap, id, start + age));
+        }
+        assert!(pool.expired(start + age, ttl, false).is_empty());
+        assert_eq!(pool.expired(start + age, ttl, true), [(1, cap)]);
+        assert!(pool.expired(start + age, ttl, true).is_empty());
+        assert_eq!(pool.expired(start + age * 2, ttl, true), [(4, cap)]);
+        assert_eq!(pool.bytes, 64 << 20);
+        assert_eq!(pool.trimmed, 2);
+        assert!(!pool.draining);
+        assert_eq!(pool.take(c, cap), Some(6));
+        assert_eq!(pool.take(c, cap), Some(5));
+    }
+
+    #[test]
+    fn adaptive_expiry_keeps_small_buffers_and_respects_the_normal_deadline() {
+        let now = std::time::Instant::now();
+        let mut pool = Pool::new();
+        let (small, s) = class_of(512 << 10).unwrap();
+        let (one, m) = class_of(1 << 20).unwrap();
+        let (big, b) = class_of(32 << 20).unwrap();
+        for id in 1..=2 {
+            assert!(pool.give_at(small, s, id, now));
+            assert!(pool.give_at(one, m, id + 2, now));
+        }
+        for id in 5..=7 {
+            assert!(pool.give_at(big, b, id, now + std::time::Duration::from_secs(11)));
+        }
+        let later = now + std::time::Duration::from_secs(10);
+        assert_eq!(pool.expired(later, std::time::Duration::from_secs(60), true), [(3, m)]);
+        assert_eq!(pool.expired(later, std::time::Duration::ZERO, true), [(1, s), (5, b), (6, b), (7, b)]);
+        assert_eq!(pool.bytes, s + m);
+        assert_eq!(pool.take(one, m), Some(4));
+        assert_eq!(pool.take(small, s), Some(2));
     }
 }
 
