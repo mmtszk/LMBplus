@@ -1025,7 +1025,11 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     }
     let waited = started.elapsed();
     BLOCKED_US.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
-    if long_in_play(waited, holding_input()) {
+    let holding = holding_input();
+    if !holding && waited >= Duration::from_millis(1) {
+        trace_blocking_wait(p, frame, waited, here);
+    }
+    if long_in_play(waited, holding) {
         // Said for the first 16 and then at each power of two: which pipeline
         // a frame of the world stood for, and whether this thread made it.
         static SAID: AtomicU64 = AtomicU64::new(0);
@@ -1065,6 +1069,40 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     } else {
         IN_WAIT.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// Opt-in tracing for waits below the normal, rate-limited hitch report.
+/// Use the draw-history key. Driver blob names refer to a different cache.
+#[cold]
+fn trace_blocking_wait(p: &Pending, frame: u64, waited: Duration, here: bool) {
+    static THRESHOLD: OnceLock<Option<Duration>> = OnceLock::new();
+    let threshold = THRESHOLD.get_or_init(|| {
+        trace_wait_threshold(std::env::var("LARP_TRACE_PSO_WAITS_MS").ok().as_deref())
+    });
+    if threshold.is_some_and(|minimum| waited >= minimum) {
+        tracing::info!(
+            frame, key = %p.key(), elapsed_us = waited.as_micros() as u64,
+            made_here = here, compute = p.computes(), quad = p.base.is_some(),
+            "LARP_BLOCKING_PSO_WAIT"
+        );
+    }
+}
+
+fn trace_wait_threshold(value: Option<&str>) -> Option<Duration> {
+    let ms = value?.trim().parse::<u64>().ok()?;
+    (ms != 0).then(|| Duration::from_millis(ms))
+}
+
+#[test]
+fn blocking_wait_trace_is_opt_in_and_does_not_change_the_hitch_threshold() {
+    for value in [None, Some(""), Some("0"), Some("-1"), Some("1.5")] {
+        assert_eq!(trace_wait_threshold(value), None);
+    }
+    let short = trace_wait_threshold(Some(" 8 ")).unwrap();
+    assert_eq!(short, Duration::from_millis(8));
+    assert!(!long_in_play(short, false));
+    assert!(long_in_play(LONG_WAIT, false));
+    assert!(!long_in_play(LONG_WAIT, true));
 }
 
 /// A wait for a pipeline long enough to be seen as a hitch.
