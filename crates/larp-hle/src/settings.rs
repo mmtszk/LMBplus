@@ -258,11 +258,15 @@ static LOD_SCALE_AT: AtomicUsize = AtomicUsize::new(0);
 /// Number of LOD-scale restorations logged this run (capped at 16).
 static LOD_SAID: AtomicU8 = AtomicU8::new(0);
 /// `rt_local_shadows` at the title's first apply + 1 (`0` = not applied yet; `1` = booted off/low).
-/// Turning `rt_local_shadows` on mid-run when its pool booted with 1 slot causes an OOB read crash.
+/// Turning `rt_local_shadows` on mid-run when its pool booted with 1 slot causes an OOB read crash;
+/// turning it down to Low shrinks the bit lists under a scene with more slots and corrupts the heap.
 static RT_LOCAL_BOOT: AtomicU32 = AtomicU32::new(0);
 
-fn rt_local_booted_off() -> bool {
-    RT_LOCAL_BOOT.load(Ordering::Relaxed) == 1
+/// The `rt_local_shadows` to run with when `want` is asked and `boot` is [`RT_LOCAL_BOOT`]:
+/// the level of the start where `want` is on the other side of Low.
+fn held_local_shadows(boot: u32, want: f64) -> f64 {
+    let Some(booted) = boot.checked_sub(1) else { return want };
+    if (booted == 0) == (want <= 0.0) { want } else { f64::from(booted) }
 }
 
 /// Whether the title's own TAA pass stays on while DLSS/FSR upscales (default ON to preserve
@@ -1983,9 +1987,9 @@ unsafe fn apply_ours(block: *mut u8, raw: &[boot::RawStamp]) -> Option<(Option<f
                 effective = Some(size(w, h));
             }
         }
-        // Guard rt_local_shadows boot pool: if it booted off (0), hold off for this run.
-        if o.def.key == "rt_local_shadows" && !first && rt_local_booted_off() && effective.is_some_and(|v| v > 0.0) {
-            effective = Some(0.0);
+        // The scene of rt_local_shadows is made once: stay on the start's side of Low for this run.
+        if o.def.key == "rt_local_shadows" && !first {
+            effective = effective.map(|v| held_local_shadows(RT_LOCAL_BOOT.load(Ordering::Relaxed), v));
         }
         if o.def.key == "lod_scale" {
             lod_want(effective);
@@ -2138,8 +2142,8 @@ pub unsafe fn asking(manager: usize) {
                 tree_tessellation_allowed(),
             )
             .or(o.title);
-            if o.def.key == "rt_local_shadows" && rt_local_booted_off() && val.is_some_and(|v| v > 0.0) {
-                val = Some(0.0);
+            if o.def.key == "rt_local_shadows" {
+                val = val.map(|v| held_local_shadows(RT_LOCAL_BOOT.load(Ordering::Relaxed), v));
             }
             if o.def.key == "lod_scale" {
                 lod_want(explicit.or_else(lod_default));
@@ -2558,6 +2562,24 @@ mod tests {
         assert_eq!(clamp_ultra_setting("tree_quality", Some(3.0), Some(1.0), false, false, false, true, false, false, false), Some(3.0));
         assert_eq!(clamp_ultra_setting("alpha_transmission", Some(3.0), Some(2.0), false, false, false, false, true, false, false), Some(3.0));
         assert_eq!(clamp_ultra_setting("rt_local_shadows", Some(3.0), Some(0.0), false, false, false, false, false, true, false), Some(3.0));
+    }
+
+    #[test]
+    fn local_shadows_stay_on_the_side_of_low_they_started_on() {
+        // Not applied yet: as asked.
+        assert_eq!(super::held_local_shadows(0, 0.0), 0.0);
+        assert_eq!(super::held_local_shadows(0, 3.0), 3.0);
+        // Started at Low (stored as level + 1): never up.
+        for want in [0.0, 1.0, 2.0, 3.0] {
+            assert_eq!(super::held_local_shadows(1, want), 0.0, "{want}");
+        }
+        // Started above Low: never down to it, else as asked.
+        for booted in 1..=3u32 {
+            assert_eq!(super::held_local_shadows(booted + 1, 0.0), f64::from(booted));
+            for want in [1.0, 2.0, 3.0] {
+                assert_eq!(super::held_local_shadows(booted + 1, want), want);
+            }
+        }
     }
 
     #[test]
