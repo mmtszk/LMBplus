@@ -306,8 +306,18 @@ impl Taken {
 }
 
 impl Drop for Taken {
+    /// The thread ends. Nothing here may log: the logger's own thread local can
+    /// be gone, and a panic in a thread local's destructor ends the process.
+    /// Its allocators would go to its own pool, dropped next, so they are let
+    /// go without the reset, whose failure is logged.
     fn drop(&mut self) {
-        self.let_go();
+        if allocator_affine_on() {
+            for pooled in self.by_kind.iter_mut().flat_map(std::mem::take) {
+                lock(&pooled).taken = false;
+            }
+        } else {
+            self.let_go();
+        }
         if let Some(home) = self.home.take() {
             drop(home.drain_all(&HOME_FREE_COUNT));
         }
@@ -339,6 +349,8 @@ fn open_with<T>(
             match found {
                 Some(p) => Ok(p),
                 None => {
+                    // Asked and logged here, before any allocator is held: `Drop for Taken` must not.
+                    allocator_recycle_on();
                     let home = allocator_affine_on()
                         .then(|| taken.home.get_or_insert_with(|| Arc::new(Home::new())).clone());
                     let p = take(kind, true, home.as_ref())?;
@@ -528,6 +540,37 @@ mod tests {
         let late = recycle_threshold(RECYCLE_SPREAD - 1);
         assert!(!recycle_due(MAX_RESETS, late));
         assert!(recycle_due(late, late));
+    }
+
+    #[test]
+    fn a_recording_thread_ends_after_its_loggers_thread_local_is_gone() {
+        const CHILD: &str = "LARP_TEST_ALLOCATOR_THREAD_END_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{stderr}");
+            return;
+        }
+        larp_core::logging::init();
+        let Some(host) = crate::host::host() else {
+            eprintln!("skip: no D3D12 adapter available");
+            return;
+        };
+        // Thread locals go in the reverse order of their first use: the
+        // thread's allocators are taken before it logs its first line.
+        std::thread::spawn(|| {
+            let list = host.new_list().expect("a list");
+            list.close();
+            list.release();
+            drop(list);
+            tracing::info!("the last line of a recording thread");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

@@ -13,6 +13,11 @@ Fixes ported from [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later)
 - Ray-traced local shadows: changes apply at the next start, as the menu already said. Turning them down to Low during play could corrupt memory. Turning them up from Low was already held back (@man4red, #5185 there).
 - Mouse: raw input taken by an overlay is taken back once the overlay lets go and the game has focus. Before, mouse look stayed on the slower window path until a restart (@Gaetarra, #4069 there).
 
+Other fixes:
+
+- A thread that ends after recording could log from its cleanup when the logger was already gone, which ends the whole process. Seen as a rare abort of the GPU test suite. Added a regression test.
+- Made six GPU tests independent of machine load and of tests running beside them.
+
 ## 0.9.2 - 2026-12-22
 
 - Fixed updates failing with "File in use: bin\larp.exe" where the launcher selects a CPU-specific engine, such as Zen 5. The launcher kept the standard engine open for as long as its window was. Added a regression test.
