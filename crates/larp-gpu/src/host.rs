@@ -20380,6 +20380,18 @@ impl Batch {
     }
 }
 
+/// Copies title memory into a list's upload memory while the list is recorded,
+/// for a source the title may reuse before the submission. It reads as a fill
+/// step does at the submission. Upload memory needs no title write notification.
+pub(crate) fn fill_at_recording(dst: *mut u8, src: *const u8, len: usize) {
+    let src = crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
+    let read = crate::safecopy::step();
+    copy_mapped(dst, src, len, false);
+    #[cfg(feature = "diagnostics")]
+    crate::safecopy::count_step(StepFrom::FillFootprint, read.how(), len);
+    drop(read);
+}
+
 /// Copies title memory at submission. The ranges were checked against their
 /// resources when recorded, but the title may since have unmapped pages of
 /// them (tiled memory, page mappings), which read as zeros here; a title
@@ -23264,6 +23276,8 @@ mod meter_tests {
     /// finds a second gone by, and `since_logged` since the last logged line.
     fn second(meter: &mut Meter, hwnd: HWND, frames: u32, since_logged: Duration) {
         for _ in 1..frames {
+            // However long the frames take here, none of these ends the second.
+            meter.since = std::time::Instant::now();
             meter.frame(hwnd);
         }
         let now = std::time::Instant::now();
@@ -23287,9 +23301,10 @@ mod meter_tests {
 
     /// Held by a test for as long as it drives a Meter or changes what one
     /// reads: a Meter takes process-wide counters, so two driven at once
-    /// under the parallel runner take each other's counts. No test outside
-    /// this module may drive one or bump the counters these tests read.
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
+    /// under the parallel runner take each other's counts. A test outside
+    /// this module that reads or bumps those counters holds it too
+    /// (`inline_pieces_tests`), before any lock of the host's.
+    pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
         static SERIAL: Mutex<()> = Mutex::new(());
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -28629,6 +28644,7 @@ mod inline_pieces_tests {
 
     #[test]
     fn inline_pieces_copy_on_the_graphics_queue_and_order_compute_readers_behind_them() {
+        let _serial = super::meter_tests::serial();
         let Some(host) = host() else {
             eprintln!("skip: no D3D12 adapter available");
             return;
@@ -28694,6 +28710,7 @@ mod inline_pieces_tests {
 
     #[test]
     fn a_graphics_send_takes_its_pieces_off_the_copy_queue() {
+        let _serial = super::meter_tests::serial();
         let Some(host) = host() else {
             eprintln!("skip: no D3D12 adapter available");
             return;
@@ -28839,6 +28856,7 @@ mod inline_pieces_tests {
 
     #[test]
     fn a_run_that_does_not_open_leaves_every_run_unsent_and_the_target_untouched() {
+        let _serial = super::meter_tests::serial();
         let Some(host) = host() else {
             eprintln!("skip: no D3D12 adapter available");
             return;
@@ -28868,6 +28886,7 @@ mod inline_pieces_tests {
 
     #[test]
     fn a_send_whose_inline_run_does_not_open_copies_every_piece_once_on_the_copy_queue() {
+        let _serial = super::meter_tests::serial();
         let Some(host) = host() else {
             eprintln!("skip: no D3D12 adapter available");
             return;
@@ -28906,6 +28925,7 @@ mod inline_pieces_tests {
 
     #[test]
     fn an_unbatched_inline_send_keeps_the_copy_queue_behind_the_tile_mappings() {
+        let _serial = super::meter_tests::serial();
         let Some(host) = host() else {
             eprintln!("skip: no D3D12 adapter available");
             return;

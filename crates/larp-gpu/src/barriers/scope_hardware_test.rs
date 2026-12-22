@@ -443,6 +443,12 @@ fn a_pooled_texture_discarded_for_shaders_reads_zero_on_hardware() {
         list.defer_read_back(buffer, texels.as_mut_ptr(), [row, rows, pitch]);
         list.close();
         host.execute(&[&list]);
+        if !zero {
+            // The control reads memory it never initialized, on purpose, which newer
+            // debug layers report (ID 1422). Only that, and only here.
+            const NOT_INITIALIZED: i32 = 1422;
+            let _ = ERROR.compare_exchange(NOT_INITIALIZED, -1, Relaxed, Relaxed);
+        }
         callback.assert_clean();
         assert_eq!(texels[..WRITTEN], written, "{what}: what the title wrote");
         let stale = texels[WRITTEN..].iter().filter(|&&b| b != 0).count();

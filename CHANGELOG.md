@@ -2,6 +2,22 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## Unreleased
+
+Fixes ported from [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later). Shader translation and cache keys are unchanged, so existing caches are kept.
+
+- Lighting: with the lighting phase split across threads, the part that lights reflections now waits until the first part has set up their shared views. Without a mirror on screen it could set them itself in the middle of its pass, which can make building glass flicker at night (VODKA `7de8424`, cause traced by @Baboi2).
+- Distant windows: added a barrier between their culling and the indirect draws that read its results. Reported on AMD as windows that stay white or flash at night. `LARP_WINDOW_FENCE=0` turns it off (@BUZZARDGTA and @Obuk0, #4360 there).
+- Hair: the two small hair color textures are copied when the title records the copy. The title can reuse the source before submission, most often at 30 FPS, and hair then flashed grey for a frame (@pedrovl97-netizen and @fromthemoonx, #1881 there).
+- Pipelines: the first `SetPipelineState` of a pipeline no longer overlaps with another thread's. Overlapping first binds match a reported crash inside the NVIDIA driver. `LARP_PSO_FIRST_BIND_LOCK=0` turns it off (@HombaGay420, #2656 there).
+- Ray-traced local shadows: changes apply at the next start, as the menu already said. Turning them down to Low during play could corrupt memory. Turning them up from Low was already held back (@man4red, #5185 there).
+- Mouse: raw input taken by an overlay is taken back once the overlay lets go and the game has focus. Before, mouse look stayed on the slower window path until a restart (@Gaetarra, #4069 there).
+
+Other fixes:
+
+- A thread that ends after recording could log from its cleanup when the logger was already gone, which ends the whole process. Seen as a rare abort of the GPU test suite. Added a regression test.
+- Made six GPU tests independent of machine load and of tests running beside them.
+
 ## 0.9.2 - 2026-12-22
 
 - Fixed updates failing with "File in use: bin\larp.exe" where the launcher selects a CPU-specific engine, such as Zen 5. The launcher kept the standard engine open for as long as its window was. Added a regression test.

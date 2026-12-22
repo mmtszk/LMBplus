@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::{
@@ -290,8 +290,13 @@ static OVERLAY_WHEEL: AtomicI32 = AtomicI32::new(0);
 static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
-/// True once the dedicated high-priority Raw Input thread (`larp-rawinput`) owns `WM_INPUT`.
+/// True while the dedicated high-priority Raw Input thread (`larp-rawinput`) owns `WM_INPUT`.
+/// Cleared while another component holds the mouse (`super::rawowner`).
 static RAWINPUT_THREAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The dedicated thread was started: one a run, also after it gave the mouse up.
+static RAWINPUT_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
+/// The title's window as its messages last named it.
+static GAME_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// Thread ID of the title's Win32 window procedure (for `LARP_MOUSE_DIAG=1`).
 static WNDPROC_TID: AtomicU32 = AtomicU32::new(0);
 static STORE_INIT: AtomicBool = AtomicBool::new(false);
@@ -3226,6 +3231,15 @@ unsafe extern "system" fn raw_input_sink_wndproc(
     unsafe { wm::DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
+/// The dedicated thread does not own the mouse now: the title's next message
+/// registers its window, once ([`register_raw_mouse`]).
+#[cfg(windows)]
+fn title_window_takes_raw_mouse() {
+    if RAWINPUT_THREAD_ACTIVE.swap(false, Ordering::AcqRel) {
+        REGISTERED.store(false, Ordering::Release);
+    }
+}
+
 /// Spawns a dedicated `THREAD_PRIORITY_HIGHEST` message-only window (`HWND_MESSAGE`)
 /// registered with `RIDEV_INPUTSINK` so 1000–8000 Hz USB mouse packets are drained
 /// within `<0.2 ms` of hardware arrival instead of stalling behind the title's 40 FPS
@@ -3239,6 +3253,7 @@ fn start_raw_input_thread() -> bool {
     };
     use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    use super::rawowner;
 
     let (tx, rx) = mpsc::sync_channel::<Result<(), &'static str>>(1);
     let spawned = std::thread::Builder::new()
@@ -3288,12 +3303,30 @@ fn start_raw_input_thread() -> bool {
                 return;
             }
             RAWINPUT_THREAD_ACTIVE.store(true, Ordering::Release);
+            if wm::SetTimer(msg_hwnd, rawowner::RAW_OWNER_TIMER, rawowner::RAW_OWNER_CHECK_MS, None) == 0 {
+                tracing::warn!("mouse: no timer for the Raw Input thread; input an overlay takes is not taken back");
+            }
             let _ = tx.send(Ok(()));
 
+            let mut reclaim = rawowner::ReclaimState::default();
             let mut msg: wm::MSG = std::mem::zeroed();
             while wm::GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                if msg.message == wm::WM_TIMER && msg.hwnd == msg_hwnd && msg.wParam == rawowner::RAW_OWNER_TIMER {
+                    match rawowner::check(msg_hwnd, GAME_WINDOW.load(Ordering::Relaxed), &mut reclaim) {
+                        rawowner::Hold::Ours => RAWINPUT_THREAD_ACTIVE.store(true, Ordering::Release),
+                        rawowner::Hold::Paused => title_window_takes_raw_mouse(),
+                        rawowner::Hold::Unknown => {}
+                        rawowner::Hold::Lost => break,
+                    }
+                    continue;
+                }
                 wm::DispatchMessageW(&msg);
             }
+            // For good, also where the title's window registered during a pause and lost it since.
+            RAWINPUT_THREAD_ACTIVE.store(false, Ordering::Release);
+            REGISTERED.store(false, Ordering::Release);
+            wm::KillTimer(msg_hwnd, rawowner::RAW_OWNER_TIMER);
+            wm::DestroyWindow(msg_hwnd);
         });
 
     if spawned.is_err() {
@@ -3326,7 +3359,7 @@ pub fn register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) {
         return;
     }
     let _ = load_config();
-    if rawinput_thread_enabled() && start_raw_input_thread() {
+    if rawinput_thread_enabled() && !RAWINPUT_THREAD_STARTED.swap(true, Ordering::AcqRel) && start_raw_input_thread() {
         return;
     }
     let rid = RAWINPUTDEVICE {
@@ -3786,6 +3819,7 @@ fn window_message(
         }
         return hide_cursor_message;
     }
+    GAME_WINDOW.store(hwnd as usize, Ordering::Relaxed);
     if !REGISTERED.load(Ordering::Relaxed) {
         register_raw_mouse(hwnd);
     }

@@ -1244,7 +1244,7 @@ fn s3_pooled_alias_sibling_same_list_reentry_and_pending_barriers() {
 
 /// Same-binary hardware check of v1 title barriers with external DXIL.
 #[test]
-#[ignore = "requires native enhanced-barrier D3D12 and the DXIL canary fixtures"]
+#[ignore = "requires native enhanced-barrier D3D12, LARP_DEEP_BARRIERS=1, LARP_STORE_PROVENANCE=0 or 1, and LARP_STORE_PROVENANCE_FIXTURES: each entry of store_provenance_canary.hlsl built with dxc -T cs_6_6"]
 fn store_provenance_direct_dispatch_canary() {
     use super::{ACCESS_INDIRECT_ARGUMENT, BufferRecord, COMPUTE_UAV, GROUP_BUFFER, SYNC_EXECUTE_INDIRECT};
     use larp_shader::emit::StoreProvenance;
@@ -1387,6 +1387,8 @@ fn store_provenance_direct_dispatch_canary() {
     unsafe { host.device.CreateCommandSignature(&D3D12_COMMAND_SIGNATURE_DESC {
         ByteStride: 12, NumArgumentDescs: 1, pArgumentDescs: &indirect_desc, NodeMask: 0,
     }, None, &mut indirect) }.unwrap();
+    // Held past the list: the runtime wants it alive until the list has closed.
+    let indirect = indirect.unwrap();
     assert!(global(super::Global {
         sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT],
         access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT],
@@ -1396,7 +1398,7 @@ fn store_provenance_direct_dispatch_canary() {
     unsafe {
         list.list.SetComputeRootDescriptorTable(1, gpu(2));
         list.list.SetPipelineState(&verify.0);
-        list.list.ExecuteIndirect(&indirect.unwrap(), 1, args, offset, None, 0);
+        list.list.ExecuteIndirect(&indirect, 1, args, offset, None, 0);
     }
     global(super::Global {
         sync: [SYNC_COMPUTE_SHADING, SYNC_COPY],
