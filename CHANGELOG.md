@@ -2,6 +2,10 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## 0.9.2 - 2026-12-22
+
+- Fixed updates failing with "File in use: bin\larp.exe" where the launcher selects a CPU-specific engine, such as Zen 5. The launcher kept the standard engine open for as long as its window was. Added a regression test.
+
 ## 0.9.1 - 2026-12-22
 
 - The launcher checks this repository for updates and no longer falls back to the upstream project or its mirror. It reads `lmbplus-v*` release tags. Crash report links also open here.
