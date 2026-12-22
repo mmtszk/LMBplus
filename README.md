@@ -65,7 +65,7 @@ $env:RUSTFLAGS = "-C target-cpu=znver5"
 cargo build --locked --profile release-znver5 -p larp
 ```
 
-Use a **copy** of the LMBplus 0.9.2 package directory for the supporting files. Keep its matching `bin/version.json`, `bin/D3D12/`, SDL3, presets and notices. Place independently obtained, compatible DLSS libraries in `bin/dlss/` when using the NVIDIA path. Keep the recorded runtime version consistent with the engine and select a CPU target supported by the machine.
+Use a **copy** of the LMBplus 0.9.3 package directory for the supporting files. Keep its matching `bin/version.json`, `bin/D3D12/`, SDL3, presets and notices. Place independently obtained, compatible DLSS libraries in `bin/dlss/` when using the NVIDIA path. Keep the recorded runtime version consistent with the engine and select a CPU target supported by the machine.
 
 | Build output | Destination in the separate runtime directory |
 |---|---|

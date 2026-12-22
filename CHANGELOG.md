@@ -2,7 +2,7 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
-## Unreleased
+## 0.9.3 - 2026-12-22
 
 Fixes ported from [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later). Shader translation and cache keys are unchanged, so existing caches are kept.
 
