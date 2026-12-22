@@ -15971,10 +15971,10 @@ impl Host {
         }
     }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     // Count only synthetic global waits. Check the final submission after
     // every copy, prelude, title list and compaction command has been added.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn prepare_submission_lists<'a>(
         &self, runs: &[&'a HostList], stages: &mut slow_submit::Stages, batch: &mut Batch,
         settled: &mut std::time::Duration, this_submission: u64, queue: usize, own: bool, late: bool,
