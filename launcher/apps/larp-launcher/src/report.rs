@@ -43,7 +43,7 @@ pub fn issue_url(build: &str, crash: u32) -> Result<String> {
     let title = format!("Launch problem {build}");
     let body = format!("Build {build}\nExit 0x{crash:08X}\n{}", decode(crash));
     let s = format!(
-        "https://github.com/larp-more-better/larp-more-better/issues/new?title={}&body={}",
+        "https://github.com/mmtszk/LMBplus/issues/new?title={}&body={}",
         utf8_percent_encode(&title, NON_ALPHANUMERIC),
         utf8_percent_encode(&body, NON_ALPHANUMERIC)
     );

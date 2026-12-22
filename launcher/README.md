@@ -1,10 +1,10 @@
-# LMB Launcher · Xbox Series (GDK) Runtime Shell for Windows x64
+# LMBplus Launcher · Xbox Series (GDK) Runtime Shell for Windows x64
 
 The launcher keeps every setting in `lmb.toml` beside `larp-launcher.exe`. On first open it imports v0.6 `options.ini`, `settings.ini`, `env.ini` and `game-dir.txt` into `lmb.toml` once, archives the old files under `data/migrated-v06-<ts>/` and shows a dismissible banner. Saves are never touched.
 
 Place `larp-launcher.exe` beside the extracted release's `bin` folder. Double-click to open setup or Home. Setup lists the games it finds, offers Browse folder… and recommends a quality preset for the detected GPU memory. The launcher has five tabs: Home, Graphics (Core, Visuals & Add-ons, Advanced), Display & HDR, Controls & Audio and Tools (Shader cache, Save Manager, Snapshots, Overlay & UI, Diagnostics). Use Tab or the D-pad to move, left and right to adjust, Enter or A to select, Esc or B to go back and Ctrl+F to search. Settings save when changed, and typed values commit on blur, Enter, tab switch and Play. Undo reverses the last edit while the toast is visible. If `lmb.toml` changes outside the launcher, it reloads on focus or asks Reload / Keep mine when there are unsaved edits.
 
-Tools → Desktop shortcut creates `LMB Launcher.lnk` on the Windows Desktop.
+Tools → Desktop shortcut creates `LMBplus Launcher.lnk` on the Windows Desktop.
 
 Tools → Create problem report writes a local ZIP under `reports`. Include latest save is off by default. Turn it on to include a snapshot in the next report only. The launcher takes all complete containers up to 128 KiB (including profile and settings) and the newest larger slot from the active save configuration. Each container includes its manifest and all numbered blobs under `save/<config>/<container>/v<N>/`. To restore into a clean install, close the game and copy the contents of `save/` into `data/<TitleId>/saves/0009000000000001/`, preserving the folders.
 

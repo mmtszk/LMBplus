@@ -120,7 +120,7 @@ pub fn inspect_file(path: &Path) -> Result<PeInfo> {
 pub fn validate_x64_dll_bytes(bytes: &[u8]) -> Result<PeInfo> {
     let info = inspect_bytes(bytes)?;
     match info.arch {
-        PeArch::X86 => bail!("32-bit x86 DLLs cannot load in 64-bit LMB (need 64-bit x64 build)"),
+        PeArch::X86 => bail!("32-bit x86 DLLs cannot load in 64-bit LMBplus (need 64-bit x64 build)"),
         PeArch::Other(m) => bail!("Unsupported PE architecture 0x{m:04X} (expected 64-bit x64)"),
         PeArch::X64 => {}
     }

@@ -14,14 +14,24 @@ use std::io::{Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 /// Primary GitHub Releases API endpoint (all releases; drafts ignored).
-pub const DEFAULT_RELEASE_API: &str =
-    "https://api.github.com/repos/larp-more-better/larp-more-better/releases";
-/// Automatic fallback GTA HUB Gitea Releases API endpoint.
-pub const DEFAULT_FALLBACK_RELEASE_API: &str =
-    "https://git.gtahub.st/api/v1/repos/larp-more-better/larp-more-better/releases";
+pub const DEFAULT_RELEASE_API: &str = "https://api.github.com/repos/mmtszk/LMBplus/releases";
+/// LMBplus has no mirror. Never fall back to upstream: its packages would
+/// replace this distribution.
+pub const DEFAULT_FALLBACK_RELEASE_API: Option<&str> = None;
 /// Default web releases page used for Release Notes fallback.
-pub const DEFAULT_RELEASES_PAGE: &str =
-    "https://github.com/larp-more-better/larp-more-better/releases";
+pub const DEFAULT_RELEASES_PAGE: &str = "https://github.com/mmtszk/LMBplus/releases";
+/// LMBplus release tags carry this prefix, because the repository also holds
+/// the upstream `v*` tags.
+const TAG_PREFIX: &str = "lmbplus-";
+
+/// The version part of a release tag (`lmbplus-v0.9.0` -> `v0.9.0`).
+pub fn tag_version(tag: &str) -> &str {
+    let tag = tag.trim();
+    match tag.get(..TAG_PREFIX.len()) {
+        Some(head) if head.eq_ignore_ascii_case(TAG_PREFIX) => &tag[TAG_PREFIX.len()..],
+        _ => tag,
+    }
+}
 
 pub const EXTERNAL_UPDATER_VAR: &str = "RECOMPLAUNCHER";
 const MAX_API_BYTES: usize = 4 << 20;
@@ -572,7 +582,7 @@ fn winhttp_get(
         }
         full_path.push(0);
 
-        let ua_str = format!("LMB-Launcher/{}\0", env!("CARGO_PKG_VERSION"));
+        let ua_str = format!("LMBplus-Launcher/{}\0", env!("CARGO_PKG_VERSION"));
         let ua: Vec<u16> = ua_str.encode_utf16().collect();
         let h_session = p_open(
             ua.as_ptr(),
@@ -745,7 +755,9 @@ fn zip_asset_priority(lower_name: &str) -> u8 {
     if lower_name.contains("pdb") || lower_name.contains("symbols") {
         return 0;
     }
-    if lower_name.starts_with("larpmorebetter") || lower_name.starts_with("larp-more-better") {
+    if lower_name.starts_with("lmbplus") {
+        4
+    } else if lower_name.starts_with("larpmorebetter") || lower_name.starts_with("larp-more-better") {
         3
     } else if lower_name.starts_with("lmb") {
         2
@@ -806,7 +818,7 @@ fn parse_release_value(v: &serde_json::Value) -> Result<Option<ReleaseInfo>> {
         .context("Missing tag_name in release JSON")?
         .trim()
         .to_string();
-    let ver = parse_engine_version(&tag).with_context(|| format!("Invalid semver tag '{tag}'"))?;
+    let ver = parse_engine_version(tag_version(&tag)).with_context(|| format!("Invalid semver tag '{tag}'"))?;
     let prerelease = v
         .get("prerelease")
         .and_then(|b| b.as_bool())
@@ -1061,7 +1073,7 @@ fn version_matches_skipped(latest_ver: &Version, latest_tag: &str, skipped: &str
     if s.is_empty() {
         return false;
     }
-    if let Some(sv) = parse_engine_version(s) {
+    if let Some(sv) = parse_engine_version(tag_version(s)) {
         return sv == *latest_ver;
     }
     s.eq_ignore_ascii_case(latest_tag.trim())
@@ -1129,7 +1141,10 @@ pub fn check_for_updates_with_options(
                 .skipped_version
                 .is_some_and(|sk| version_matches_skipped(&latest_ver, &info.tag, sk))
         {
-            return Ok(UpdateStatus::Skipped(format!("Skipped {}", info.tag)));
+            return Ok(UpdateStatus::Skipped(format!(
+                "Skipped {}",
+                tag_version(&info.tag)
+            )));
         }
         Ok(UpdateStatus::UpdateAvailable(info))
     } else {
@@ -1171,7 +1186,7 @@ pub fn run_cli_check(
     let status = check_for_updates_with_options(
         &installed,
         DEFAULT_RELEASE_API,
-        Some(DEFAULT_FALLBACK_RELEASE_API),
+        DEFAULT_FALLBACK_RELEASE_API,
         &opts,
         client,
     )?;
@@ -2425,16 +2440,72 @@ mod tests {
         Ok(zip.finish()?.into_inner())
     }
 
+    const MIRROR: &str = "https://mirror.test/releases";
+
     #[test]
-    fn default_endpoints_target_github_primary_and_gtahub_fallback() {
+    fn default_endpoints_target_lmbplus_only() {
         assert_eq!(
             DEFAULT_RELEASE_API,
-            "https://api.github.com/repos/larp-more-better/larp-more-better/releases"
+            "https://api.github.com/repos/mmtszk/LMBplus/releases"
         );
         assert_eq!(
-            DEFAULT_FALLBACK_RELEASE_API,
-            "https://git.gtahub.st/api/v1/repos/larp-more-better/larp-more-better/releases"
+            DEFAULT_RELEASES_PAGE,
+            "https://github.com/mmtszk/LMBplus/releases"
         );
+        assert_eq!(DEFAULT_FALLBACK_RELEASE_API, None);
+    }
+
+    #[test]
+    fn lmbplus_tags_are_compared_by_their_version() -> Result<()> {
+        assert_eq!(tag_version("lmbplus-v0.9.1"), "v0.9.1");
+        assert_eq!(tag_version(" LMBplus-v0.9.1-rc.1 "), "v0.9.1-rc.1");
+        assert_eq!(tag_version("v0.8.1"), "v0.8.1");
+        assert_eq!(tag_version("żółć"), "żółć");
+        let payload = br#"[
+            {"tag_name": "lmbplus-v0.9.2-rc.1", "prerelease": true, "assets": []},
+            {"tag_name": "lmbplus-v0.9.1", "assets": [
+                {"name": "other.zip", "browser_download_url": "https://example.test/other.zip"},
+                {"name": "LMBplus-0.9.1-windows-x64.zip", "browser_download_url": "https://example.test/091.zip"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.test/sums"}
+            ]},
+            {"tag_name": "lmbplus-v0.9.0", "assets": []}
+        ]"#;
+        let client = MockHttp {
+            responses: Map::from([(DEFAULT_RELEASE_API.into(), Ok(payload.to_vec()))]),
+        };
+        let check = |current: &str, skipped: Option<&str>| {
+            check_for_updates_with_options(
+                current,
+                DEFAULT_RELEASE_API,
+                DEFAULT_FALLBACK_RELEASE_API,
+                &UpdateCheckOptions {
+                    skipped_version: skipped,
+                    ..Default::default()
+                },
+                &client,
+            )
+        };
+        let UpdateStatus::UpdateAvailable(info) = check("0.9.0", None)? else {
+            panic!("0.9.0 must be offered 0.9.1");
+        };
+        assert_eq!(info.version, "0.9.1");
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("LMBplus-0.9.1-windows-x64.zip")
+        );
+        // The page of a release keeps the whole tag.
+        assert_eq!(
+            info.release_page_url(),
+            "https://github.com/mmtszk/LMBplus/releases/tag/lmbplus-v0.9.1"
+        );
+        for skipped in ["v0.9.1", "lmbplus-v0.9.1"] {
+            assert_eq!(
+                check("0.9.0", Some(skipped))?,
+                UpdateStatus::Skipped("Skipped v0.9.1".into())
+            );
+        }
+        assert!(matches!(check("0.9.1", None)?, UpdateStatus::UpToDate(_)));
+        Ok(())
     }
 
     #[test]
@@ -2626,7 +2697,7 @@ mod tests {
     }
 
     #[test]
-    fn github_rate_limit_falls_back_to_gtahub_split_zip_and_reassembles() -> Result<()> {
+    fn github_rate_limit_falls_back_to_a_mirror_split_zip_and_reassembles() -> Result<()> {
         let d = tempfile::tempdir()?;
         let root = d.path();
         fs::create_dir_all(root.join("bin/dlssnr"))?;
@@ -2693,7 +2764,7 @@ mod tests {
                     Err("HTTP 403 from api.github.com".into()),
                 ),
                 (
-                    DEFAULT_FALLBACK_RELEASE_API.into(),
+                    MIRROR.into(),
                     Ok(gtahub_json.into_bytes()),
                 ),
                 (
@@ -2709,13 +2780,13 @@ mod tests {
         let status = check_for_updates(
             "v0.7.0",
             DEFAULT_RELEASE_API,
-            Some(DEFAULT_FALLBACK_RELEASE_API),
+            Some(MIRROR),
             &client,
         )?;
         let UpdateStatus::UpdateAvailable(info) = status else {
             panic!("expected UpdateAvailable, got {status:?}");
         };
-        assert_eq!(info.source.as_deref(), Some("gtahub"));
+        assert_eq!(info.source.as_deref(), Some("mirror.test"));
         assert_eq!(
             info.asset_name.as_deref(),
             Some("LarpMoreBetter-v0.7.1.zip")

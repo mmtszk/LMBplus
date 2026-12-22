@@ -2140,7 +2140,7 @@ mod tests {
             enabled: false,
             path: root.join("mods/Achievements.dll"),
             display_dir: "mods\\".into(),
-            loader: "LMB Native".into(),
+            loader: "LMBplus Native".into(),
             size_bytes: 1024,
             file_count: 1,
             description: String::new(),

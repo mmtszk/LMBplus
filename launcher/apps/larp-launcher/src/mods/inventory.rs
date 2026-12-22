@@ -34,7 +34,7 @@ fn describe_known_mod(name: &str, kind: ModKind, identity: pe::ProxyIdentity) ->
         return "Luau script engine · Toggle off if mouse look feels locked".into();
     }
     if lower == "vise-mnk.asi" {
-        return "VISE KB&M plugin · Keep off while LMB native KB&M is enabled".into();
+        return "VISE KB&M plugin · Keep off while LMBplus native KB&M is enabled".into();
     }
     if lower == "vise-vfs.asi" {
         return "Non-destructive RAGE9 stream asset loader".into();
@@ -43,7 +43,7 @@ fn describe_known_mod(name: &str, kind: ModKind, identity: pe::ProxyIdentity) ->
         return "Kerosene trainer plugin".into();
     }
     if lower.contains("truekeys") {
-        return "External KB&M mod (may conflict with LMB built-in KB&M)".into();
+        return "External KB&M mod (may conflict with LMBplus built-in KB&M)".into();
     }
     if lower == "dxgi.dll" || lower == "d3d12.dll" {
         return match identity {
@@ -63,7 +63,7 @@ fn describe_known_mod(name: &str, kind: ModKind, identity: pe::ProxyIdentity) ->
         ModKind::AsiPlugin => "ASI plugin loaded via VISE".into(),
         ModKind::StreamAsset => "Non-destructive VFS stream override".into(),
         ModKind::VisualAddon => "ReShade add-on or visual preset".into(),
-        ModKind::NativeDll => "Native x64 mod DLL loaded by LMB".into(),
+        ModKind::NativeDll => "Native x64 mod DLL loaded by LMBplus".into(),
         ModKind::ProxyDll => "System proxy DLL in bin\\".into(),
     }
 }
@@ -517,7 +517,7 @@ pub fn scan(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> ModI
                 enabled: true,
                 path: p,
                 display_dir: label.clone(),
-                loader: "LMB Native".into(),
+                loader: "LMBplus Native".into(),
                 size_bytes,
                 file_count,
                 description: describe_known_mod(&name, kind, pe::ProxyIdentity::None),
@@ -553,7 +553,7 @@ pub fn scan(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> ModI
                     enabled: false,
                     path: p,
                     display_dir: label.clone(),
-                    loader: "LMB Native".into(),
+                    loader: "LMBplus Native".into(),
                     size_bytes,
                     file_count,
                     description: describe_known_mod(&orig, kind, pe::ProxyIdentity::None),
@@ -582,8 +582,8 @@ pub fn scan(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> ModI
                 id: "mods.vise_mnk_collision".into(),
                 kind: ConflictKind::ViseMnkCollision,
                 severity: ConflictSeverity::Warning,
-                title: "vise-mnk.asi conflicts with LMB KB&M".into(),
-                detail: "Both VISE MnK and LMB built-in KB&M are enabled, which can cause double input or camera locks.".into(),
+                title: "vise-mnk.asi conflicts with LMBplus KB&M".into(),
+                detail: "Both VISE MnK and LMBplus built-in KB&M are enabled, which can cause double input or camera locks.".into(),
                 fix_label: Some("Disable vise-mnk.asi".into()),
                 fix: Some(ConflictFix::DisableViseMnk),
                 related_mod_id: Some(mnk.id.clone()),
@@ -597,8 +597,8 @@ pub fn scan(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> ModI
                 id: "mods.truekeys_mnk_collision".into(),
                 kind: ConflictKind::ViseMnkCollision,
                 severity: ConflictSeverity::Warning,
-                title: "TrueKeys conflicts with LMB KB&M".into(),
-                detail: "Running TrueKeys alongside LMB built-in KB&M causes input smoothing and forced melee.".into(),
+                title: "TrueKeys conflicts with LMBplus KB&M".into(),
+                detail: "Running TrueKeys alongside LMBplus built-in KB&M causes input smoothing and forced melee.".into(),
                 fix_label: Some(format!("Disable {}", tk.name)),
                 fix: Some(ConflictFix::DisableMod {
                     path: tk.path.clone(),
@@ -688,7 +688,7 @@ pub fn scan(root: &Path, cfg: &LmbConfig, local_app_data: Option<&Path>) -> ModI
                 kind: ConflictKind::ProxySlotConflict,
                 severity: ConflictSeverity::Warning,
                 title: "External bin\\winmm.dll proxy conflict".into(),
-                detail: "External winmm.dll hooks conflict with LMB built-in frame generation, Skodar, or VISE.".into(),
+                detail: "External winmm.dll hooks conflict with LMBplus built-in frame generation, Skodar, or VISE.".into(),
                 fix_label: Some("Disable winmm.dll".into()),
                 fix: Some(ConflictFix::DisableWinmmProxy),
                 related_mod_id: Some("bin\\winmm.dll".into()),

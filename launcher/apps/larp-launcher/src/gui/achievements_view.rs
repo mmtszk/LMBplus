@@ -583,19 +583,19 @@ impl AppState {
             } else if self.cfg.achievements.toasts == "auto" {
                 (
                     format!(
-                        "External mod active ({}) — LMB toasts paused (Auto)",
+                        "External mod active ({}) — LMBplus toasts paused (Auto)",
                         ext.name
                     ),
                     AMBER,
                 )
             } else if self.cfg.achievements.toasts == "on" {
                 (
-                    format!("External mod active ({}) — LMB toasts forced On", ext.name),
+                    format!("External mod active ({}) — LMBplus toasts forced On", ext.name),
                     PINK,
                 )
             } else {
                 (
-                    format!("External mod active ({}) — LMB toasts Off", ext.name),
+                    format!("External mod active ({}) — LMBplus toasts Off", ext.name),
                     SUB,
                 )
             }
@@ -606,7 +606,7 @@ impl AppState {
             )
         } else {
             (
-                "No external achievement DLL active · LMB ready.".to_string(),
+                "No external achievement DLL active · LMBplus ready.".to_string(),
                 CYAN,
             )
         };

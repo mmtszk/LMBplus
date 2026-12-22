@@ -887,7 +887,7 @@ fn recomplauncher_suppresses_the_startup_update_check() -> Result<()> {
         let job = a.update_job.take().context("update check did not start")?;
         assert!(job.join().unwrap().is_err());
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     Ok(())
 }
 
@@ -1840,10 +1840,6 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
     a.until = 0.;
     a.http = Arc::new(MapHttp(larp_settings::Map::from([
         (updater::DEFAULT_RELEASE_API.into(), Err("offline".into())),
-        (
-            updater::DEFAULT_FALLBACK_RELEASE_API.into(),
-            Err("offline".into()),
-        ),
     ])));
     a.passive_update_check(None);
     finish_update_check(&mut a)?;
@@ -1851,25 +1847,21 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
     assert!(a.message.is_empty());
     assert_eq!(a.update_status_line(), "Offline · update check unavailable");
 
-    // 2. Manual "Check for Updates" from Tools discovers v0.7.1 via GTA HUB fallback.
+    // 2. Manual "Check for Updates" from Tools discovers v0.7.1 on the LMBplus releases page.
     let release_json = br#"[{
-        "tag_name": "v0.7.1",
+        "tag_name": "lmbplus-v0.7.1",
         "draft": false,
         "prerelease": false,
-        "html_url": "https://git.gtahub.st/larp-more-better/larp-more-better/releases/tag/v0.7.1",
+        "html_url": "https://github.com/mmtszk/LMBplus/releases/tag/lmbplus-v0.7.1",
         "body": "Performance and auto-update fixes",
         "assets": [
-            {"name": "LarpMoreBetter-v0.7.1.zip", "browser_download_url": "https://git.gtahub.st/dl/lmb-071.zip"},
-            {"name": "SHA256SUMS.txt", "browser_download_url": "https://git.gtahub.st/dl/SHA256SUMS.txt"}
+            {"name": "LMBplus-0.7.1-windows-x64.zip", "browser_download_url": "https://example.test/lmb-071.zip"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": "https://example.test/SHA256SUMS.txt"}
         ]
     }]"#;
     a.http = Arc::new(MapHttp(larp_settings::Map::from([
         (
             updater::DEFAULT_RELEASE_API.into(),
-            Err("HTTP 403 rate limit".into()),
-        ),
-        (
-            updater::DEFAULT_FALLBACK_RELEASE_API.into(),
             Ok(release_json.to_vec()),
         ),
     ])));
@@ -1877,7 +1869,7 @@ fn startup_update_check_silent_offline_and_tools_overlay_controls() -> Result<()
     frame(&mut a)?;
     click(&mut a, UPDATE_CHECK)?;
     finish_update_check(&mut a)?;
-    assert_eq!(a.update.as_ref().map(|u| u.tag.as_str()), Some("v0.7.1"));
+    assert_eq!(a.update.as_ref().map(|u| u.tag.as_str()), Some("lmbplus-v0.7.1"));
     assert_eq!(a.update_status_line(), "Update available (v0.7.1)");
 
     // 3. Overlay & UI page shows Update channel + Check on startup + Skip this version.
@@ -2420,7 +2412,7 @@ fn home_dlc_chips_toggle_addons_and_recomplauncher_manifest_is_valid() -> Result
     let raw = fs::read(&manifest_path).context("recomplauncher.json missing at workspace root")?;
     let json: serde_json::Value = larp_settings::parse(&raw)?;
     assert_eq!(json["format"], 1);
-    assert_eq!(json["repo"], "larp-more-better/larp-more-better");
+    assert_eq!(json["repo"], "mmtszk/LMBplus");
     assert_eq!(json["start"]["program"][0], "larp-launcher.exe");
     assert_eq!(json["start"]["args"][0], "--play");
     assert!(json["saves"].as_array().is_some_and(|s| !s.is_empty()));

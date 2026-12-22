@@ -6,8 +6,8 @@ use std::{
 
 const MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="0.9.0.0" processorArchitecture="amd64" name="LarpMoreBetter.LmbLauncher" type="win32"/>
-  <description>LMB Launcher</description>
+  <assemblyIdentity version="0.9.0.0" processorArchitecture="amd64" name="LMBplus.Launcher" type="win32"/>
+  <description>LMBplus Launcher</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -40,12 +40,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Larp More Better\0"
-      VALUE "FileDescription", "LMB Launcher\0"
+      VALUE "CompanyName", "LMBplus\0"
+      VALUE "FileDescription", "LMBplus Launcher\0"
       VALUE "FileVersion", "0.9.0.0\0"
       VALUE "InternalName", "larp-launcher\0"
       VALUE "OriginalFilename", "larp-launcher.exe\0"
-      VALUE "ProductName", "Larp More Better\0"
+      VALUE "ProductName", "LMBplus\0"
       VALUE "ProductVersion", "0.9.0\0"
     END
   END

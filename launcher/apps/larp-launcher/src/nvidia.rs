@@ -162,7 +162,7 @@ pub fn check(
             let path = inside(root, &Path::new("bin/streamline").join(leaf))?;
             ensure!(
                 path.try_exists()?,
-                "Missing bin/streamline/{leaf}. Re-extract the full LMB release archive (or place NVIDIA Streamline SDK DLLs in bin/streamline/), or switch Frame gen backend to Native (NGX) / Frame generator to XeSS or FSR."
+                "Missing bin/streamline/{leaf}. Re-extract the full LMBplus release archive (or place NVIDIA Streamline SDK DLLs in bin/streamline/), or switch Frame gen backend to Native (NGX) / Frame generator to XeSS or FSR."
             );
             verify(&path, false).with_context(|| format!("invalid {leaf}"))?;
         }

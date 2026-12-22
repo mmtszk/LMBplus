@@ -487,7 +487,7 @@ fn mods_page_smoke_1280_and_1024_has_zero_covered_hits() -> Result<()> {
         id: "mods.vise_mnk_collision".into(),
         kind: mods::ConflictKind::ViseMnkCollision,
         severity: mods::ConflictSeverity::Warning,
-        title: "vise-mnk.asi conflicts with LMB KB&M".into(),
+        title: "vise-mnk.asi conflicts with LMBplus KB&M".into(),
         detail: "Disable vise-mnk.asi to avoid double input.".into(),
         fix_label: Some("Disable vise-mnk.asi".into()),
         fix: Some(mods::ConflictFix::DisableViseMnk),

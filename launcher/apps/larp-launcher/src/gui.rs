@@ -180,7 +180,7 @@ const MFG_DOWNLOAD: u32 = 2080;
 const ACH_ITEM_BASE: u32 = 2100;
 const CHOICE: u32 = 2700;
 const TEMPLATE: u32 = 3000;
-const RELEASES: &str = "https://github.com/larp-more-better/larp-more-better/releases";
+const RELEASES: &str = updater::DEFAULT_RELEASES_PAGE;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Page {
@@ -968,7 +968,7 @@ impl AppState {
             updater::check_for_updates_with_options(
                 &version,
                 updater::DEFAULT_RELEASE_API,
-                Some(updater::DEFAULT_FALLBACK_RELEASE_API),
+                updater::DEFAULT_FALLBACK_RELEASE_API,
                 &opts,
                 &*http,
             )
@@ -1736,7 +1736,7 @@ impl AppState {
             let manual = std::mem::take(&mut self.update_check_manual);
             match self.update_job.take().unwrap().join() {
                 Ok(Ok(updater::UpdateStatus::UpdateAvailable(info))) => {
-                    let tag = info.tag.clone();
+                    let tag = updater::tag_version(&info.tag).to_owned();
                     self.update = Some(info);
                     self.update_dismissed = false;
                     self.update_check_state = UpdateCheckState::Available(tag.clone());
@@ -1983,7 +1983,7 @@ impl AppState {
                     res.version, res.files_installed
                 );
                 if res.disabled_mnk {
-                    msg.push_str(" · vise-mnk.asi paused for LMB KB&M");
+                    msg.push_str(" · vise-mnk.asi paused for LMBplus KB&M");
                 }
                 if res.backed_up_foreign_xinput.is_some() {
                     msg.push_str(" · old xinput backed up");
@@ -2618,9 +2618,9 @@ impl AppState {
             let cur = updater::format_display_version(&self.version);
             let preview = u.notes_preview(84);
             let text = if preview.is_empty() {
-                format!("{cur} → {} available", u.tag)
+                format!("{cur} → {} available", updater::tag_version(&u.tag))
             } else {
-                format!("{cur} → {} available · {preview}", u.tag)
+                format!("{cur} → {} available · {preview}", updater::tag_version(&u.tag))
             };
             let mut buttons = Vec::new();
             if u.has_download() {
@@ -3169,7 +3169,7 @@ impl AppState {
                 let tag = self
                     .update
                     .as_ref()
-                    .map(|u| u.tag.clone())
+                    .map(|u| updater::tag_version(&u.tag).to_owned())
                     .context("No update to skip")?;
                 let tag_copy = tag.clone();
                 self.save_now("Skipped release version", move |c| {
