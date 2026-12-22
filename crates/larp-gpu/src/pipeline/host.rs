@@ -1021,6 +1021,35 @@ impl FirstBind {
     }
 }
 
+/// What the layer does beside a program's own work, told by the title's hash
+/// when its pipeline is made.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct TitleNeeds {
+    /// `PS_DistantWindowEmissivesDeferred`: its indirect draws read arguments
+    /// and instances the distant window culling dispatch wrote
+    /// (skuza-oss/vodka#3340, #4360 there by @BUZZARDGTA and @Obuk0).
+    pub(crate) window_mask: bool,
+}
+
+impl TitleNeeds {
+    fn of<'a>(programs: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+        programs.fold(Self::default(), |n, (stage, hash)| Self {
+            window_mask: n.window_mask || (stage == "pixel" && hash == "a09dcf112c9345a7"),
+        })
+    }
+
+    fn of_stages(stages: &[Stage]) -> Self {
+        Self::of(stages.iter().map(|s| (s.shader.stage, s.shader.hash.as_str())))
+    }
+
+    /// Whether an indirect draw needs [`crate::barriers::Wait::WindowMask`]
+    /// ahead of it. The switch is asked only for the one program.
+    #[inline]
+    pub(crate) fn window_mask_wait(self, enabled: impl FnOnce() -> bool) -> bool {
+        self.window_mask && enabled()
+    }
+}
+
 pub(crate) struct HostPipeline {
     pub(crate) depth_bias: Option<[f32; 3]>,
     _shared_shadow: Option<Arc<ShadowSlot>>,
@@ -1088,6 +1117,7 @@ pub(crate) struct HostPipeline {
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
     /// Whether a thread has finished binding `pso` yet ([`FirstBind`]).
     first_bind: FirstBind,
+    pub(crate) needs: TitleNeeds,
 }
 
 #[derive(Default)]
@@ -2347,6 +2377,7 @@ impl HostPipeline {
                 pso,
                 root,
                 first_bind: FirstBind::default(),
+                needs: TitleNeeds::of_stages(&bound),
                 stages: bound,
                 name: std::sync::Arc::from(format!("{shaders:?}")),
                 slots: 0,
@@ -2468,6 +2499,7 @@ impl HostPipeline {
                 pso,
                 root,
                 first_bind: FirstBind::default(),
+                needs: TitleNeeds::of_stages(&bound),
                 stages: bound,
                 name: std::sync::Arc::from(format!("{shaders:?}")),
                 slots: 0,
@@ -2572,6 +2604,7 @@ impl HostPipeline {
                 pso,
                 root,
                 first_bind: FirstBind::default(),
+                needs: TitleNeeds::of_stages(&bound),
                 stages: bound,
                 name: std::sync::Arc::from(format!("{shaders:?}")),
                 slots: 0,
@@ -2775,6 +2808,7 @@ impl HostPipeline {
             pso,
             root,
             first_bind: FirstBind::default(),
+            needs: TitleNeeds::of_stages(&bound),
             stages: bound,
             name: std::sync::Arc::from(format!("{shaders:?}")),
             slots: if zero_gs_expand { 0 } else { g.slots() },
@@ -3571,6 +3605,27 @@ mod tests {
     }
 
     #[test]
+    fn title_needs_tell_the_distant_windows() {
+        let of = |p: &[(&str, &str)]| TitleNeeds::of(p.iter().copied());
+        for geometry in ["vertex", "mesh"] {
+            let n = of(&[(geometry, "1111111111111111"), ("pixel", "a09dcf112c9345a7")]);
+            assert!(n.window_mask);
+            assert!(n.window_mask_wait(|| true) && !n.window_mask_wait(|| false));
+        }
+        let others: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("compute", "a09dcf112c9345a7")],
+            &[("vertex", "a09dcf112c9345a7")],
+            &[("vertex", "1111111111111111"), ("pixel", "a09dcf112c9345a6")],
+        ];
+        for programs in others {
+            let n = of(programs);
+            assert_eq!(n, TitleNeeds::default(), "{programs:?}");
+            assert!(!n.window_mask_wait(|| panic!("switch asked for {programs:?}")));
+        }
+    }
+
+    #[test]
     fn a_16_bit_depth_bias_counts_24_bit_steps() {
         assert_eq!(d16_bias(0), 0);
         assert_eq!(d16_bias(2), 512);
@@ -4185,6 +4240,7 @@ impl HostPipeline {
             pso,
             root,
             first_bind: FirstBind::default(),
+            needs: TitleNeeds::of_stages(std::slice::from_ref(&stage)),
             stages: vec![stage],
             name: std::sync::Arc::from(format!("test-{}", shader.hash)),
             slots: 0,

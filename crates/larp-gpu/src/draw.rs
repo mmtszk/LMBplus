@@ -4767,6 +4767,21 @@ fn dropped(pipeline: usize) {
 /// Dispatches run on the host so far.
 static DISPATCHED: PaddedU64 = PaddedU64(AtomicU64::new(0));
 
+fn window_fence_setting(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// `LARP_WINDOW_FENCE=0` leaves the distant windows to the title's barriers.
+#[cold]
+fn window_fence_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = window_fence_setting(std::env::var("LARP_WINDOW_FENCE").ok().as_deref());
+        tracing::info!(on, "distant windows: barrier before their indirect draws (LARP_WINDOW_FENCE)");
+        on
+    })
+}
+
 pub(crate) fn dispatched() -> u64 {
     DISPATCHED.0.load(Ordering::Relaxed)
 }
@@ -14248,6 +14263,12 @@ impl State {
         let parts = split_param.zip(split_n).and_then(|split| {
             host_signature(DISPATCH, crate::indirect::PART_BYTES as u32).map(|signature| (split, signature))
         });
+        // Ahead of the refresh, any rectangle expansion and the fetch. It
+        // advances `indirect_epoch`, so nothing cached of these arguments or
+        // the shaders' inputs from before it is reused.
+        if p.needs.window_mask_wait(window_fence_enabled) {
+            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+        }
         let (clamped, at, exec_stride) = {
             let needs_rect_expand = rect_mesh || rect_expand;
             let batched_rect_expand = needs_rect_expand && rect_wave.is_some();
@@ -16581,6 +16602,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn window_fence_defaults_on_and_zero_disables_it() {
+        for on in [None, Some(""), Some("1"), Some("unknown")] {
+            assert!(window_fence_setting(on), "{on:?}");
+        }
+        for off in ["0", " 0 \n"] {
+            assert!(!window_fence_setting(Some(off)), "{off:?}");
+        }
+    }
 
     #[test]
     fn hud_radar_group_excludes_trailing_stat_bar_heart_icon() {
