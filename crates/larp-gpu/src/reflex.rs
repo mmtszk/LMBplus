@@ -3456,11 +3456,15 @@ mod gb202_silicon {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12CreateDevice, ID3D12Device,
+        D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_FENCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
+        ID3D12CommandAllocator, ID3D12CommandList, ID3D12DescriptorHeap, ID3D12Fence,
+        ID3D12GraphicsCommandList, ID3D12Resource,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-        DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory4,
+        DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory4, IDXGISwapChain3,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -3527,10 +3531,6 @@ mod gb202_silicon {
         };
         let graphics = direct();
         let present_q = direct();
-        println!(
-            "[reflex-silicon] NotifyOutOfBandCommandQueue(present)={:?}",
-            crate::nvapi::notify_out_of_band_queue(&present_q, crate::nvapi::OutOfBandQueue::Present)
-        );
 
         let set_before = set_mode(&device);
         let before = low_latency(&device);
@@ -3556,7 +3556,38 @@ mod gb202_silicon {
         };
         let swap_chain = unsafe { factory.CreateSwapChainForHwnd(&graphics, hwnd, &desc, None, None) };
         println!("[reflex-silicon] CreateSwapChainForHwnd(GRAPHICS)={:?}", swap_chain.as_ref().map(|_| ()));
-        let swap_chain = swap_chain.ok();
+        let swap_chain: IDXGISwapChain3 = swap_chain.expect("create swap chain").cast().unwrap();
+
+        // Empty presents do not necessarily produce a timed GPU interval.
+        // Record one clear per back buffer. Keep its references and allocator
+        // alive until the direct queue has completed the last submission.
+        let heap: ID3D12DescriptorHeap = unsafe {
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: desc.BufferCount, ..Default::default()
+            })
+        }.unwrap();
+        let stride = unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) };
+        let alloc: ID3D12CommandAllocator = unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }.unwrap();
+        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+        let mut buffers = Vec::new();
+        for index in 0..desc.BufferCount {
+            // SAFETY: the RTV indexes its own heap slot. The resource is
+            // returned to PRESENT before handing the back buffer to DXGI.
+            unsafe {
+                let buffer: ID3D12Resource = swap_chain.GetBuffer(index).unwrap();
+                let mut handle = heap.GetCPUDescriptorHandleForHeapStart();
+                handle.ptr += (index * stride) as usize;
+                device.CreateRenderTargetView(&buffer, None, handle);
+                let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+                let from = D3D12_RESOURCE_STATE_PRESENT;
+                let to = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                list.ResourceBarrier(&[crate::host::transition(&buffer, from, to)]);
+                list.ClearRenderTargetView(handle, &[0.0, 0.0, 0.0, 1.0], None);
+                list.ResourceBarrier(&[crate::host::transition(&buffer, to, from)]);
+                list.Close().unwrap();
+                buffers.push((buffer, [Some(list.cast::<ID3D12CommandList>().unwrap())]));
+            }
+        }
         let after_swap_chain = low_latency(&device);
         let set_after = set_mode(&device);
         let after_reset = low_latency(&device);
@@ -3566,65 +3597,104 @@ mod gb202_silicon {
 
         let sleep: SleepFn = nv(SLEEP);
         let marker: MarkerFn = nv(SET_LATENCY_MARKER);
-        let mut sleep_refused = 0;
-        let mut marker_refused = 0;
-        let mut async_status: Vec<(&str, AsyncKind, i32, u32)> = Vec::new();
-        let mut note_async = |queue: &'static str, kind: AsyncKind, rc: i32| {
-            match async_status.iter_mut().find(|(q, k, r, _)| *q == queue && *k == kind && *r == rc) {
-                Some(entry) => entry.3 += 1,
-                None => async_status.push((queue, kind, rc, 1)),
-            }
-        };
-        for frame in 1..=120u64 {
-            if unsafe { sleep(device.as_raw()) } != 0 {
-                sleep_refused += 1;
-            }
-            let mut mark = |kind: Kind| {
-                let mut m = Marker { version: version::<Marker>(), frame, kind: kind as u32, reserved0: 0, reserved: [0; 56] };
-                if unsafe { marker(device.as_raw(), &mut m) } != 0 {
-                    marker_refused += 1;
+        // An out-of-band queue tag can disable normal latency reporting even
+        // when the swap chain presents on the untagged graphics queue. Verify
+        // the native path before the separate async marker probe. Never count
+        // an old frame left in the driver's report ring toward the next pass.
+        let run = |first: u64, async_probe: bool| {
+            let mut sleep_refused = 0;
+            let mut marker_refused = 0;
+            let mut async_status: Vec<(&str, AsyncKind, i32, u32)> = Vec::new();
+            let mut note_async = |queue: &'static str, kind: AsyncKind, rc: i32| {
+                match async_status.iter_mut().find(|(q, k, r, _)| *q == queue && *k == kind && *r == rc) {
+                    Some(entry) => entry.3 += 1,
+                    None => async_status.push((queue, kind, rc, 1)),
                 }
             };
-            mark(Kind::SimulationStart);
-            mark(Kind::SimulationEnd);
-            mark(Kind::SubmitStart);
-            note_async("graphics", AsyncKind::OutOfBandRenderSubmitStart, async_marker(&graphics, frame, AsyncKind::OutOfBandRenderSubmitStart));
-            note_async("graphics", AsyncKind::OutOfBandRenderSubmitEnd, async_marker(&graphics, frame, AsyncKind::OutOfBandRenderSubmitEnd));
-            mark(Kind::SubmitEnd);
-            mark(Kind::PresentStart);
-            note_async("present_q", AsyncKind::OutOfBandPresentStart, async_marker(&present_q, frame, AsyncKind::OutOfBandPresentStart));
-            note_async("graphics", AsyncKind::OutOfBandPresentStart, async_marker(&graphics, frame, AsyncKind::OutOfBandPresentStart));
-            if let Some(swap_chain) = &swap_chain {
-                let _ = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+            for frame in first..first + 120 {
+                if unsafe { sleep(device.as_raw()) } != 0 {
+                    sleep_refused += 1;
+                }
+                let mut mark = |kind: Kind| {
+                    let mut m = Marker { version: version::<Marker>(), frame, kind: kind as u32, reserved0: 0, reserved: [0; 56] };
+                    if unsafe { marker(device.as_raw(), &mut m) } != 0 {
+                        marker_refused += 1;
+                    }
+                };
+                mark(Kind::SimulationStart);
+                // The test requires a nonzero simulation interval, too.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                mark(Kind::SimulationEnd);
+                mark(Kind::SubmitStart);
+                if async_probe {
+                    note_async("graphics", AsyncKind::OutOfBandRenderSubmitStart, async_marker(&graphics, frame, AsyncKind::OutOfBandRenderSubmitStart));
+                }
+                let index = unsafe { swap_chain.GetCurrentBackBufferIndex() } as usize;
+                unsafe { graphics.ExecuteCommandLists(&buffers[index].1) };
+                if async_probe {
+                    note_async("graphics", AsyncKind::OutOfBandRenderSubmitEnd, async_marker(&graphics, frame, AsyncKind::OutOfBandRenderSubmitEnd));
+                }
+                mark(Kind::SubmitEnd);
+                mark(Kind::PresentStart);
+                if async_probe {
+                    note_async("present_q", AsyncKind::OutOfBandPresentStart, async_marker(&present_q, frame, AsyncKind::OutOfBandPresentStart));
+                    note_async("graphics", AsyncKind::OutOfBandPresentStart, async_marker(&graphics, frame, AsyncKind::OutOfBandPresentStart));
+                }
+                unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) }.ok().expect("present");
+                if async_probe {
+                    note_async("present_q", AsyncKind::OutOfBandPresentEnd, async_marker(&present_q, frame, AsyncKind::OutOfBandPresentEnd));
+                    note_async("graphics", AsyncKind::OutOfBandPresentEnd, async_marker(&graphics, frame, AsyncKind::OutOfBandPresentEnd));
+                }
+                mark(Kind::PresentEnd);
+                // The test submits a list again only after its previous use.
+                unsafe { graphics.Signal(&fence, frame) }.unwrap();
+                let start = std::time::Instant::now();
+                loop {
+                    let done = unsafe { fence.GetCompletedValue() };
+                    assert_ne!(done, u64::MAX, "device removed");
+                    if done >= frame {
+                        break;
+                    }
+                    assert!(start.elapsed().as_secs() < 5, "direct queue stalled");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(3));
             }
-            note_async("present_q", AsyncKind::OutOfBandPresentEnd, async_marker(&present_q, frame, AsyncKind::OutOfBandPresentEnd));
-            note_async("graphics", AsyncKind::OutOfBandPresentEnd, async_marker(&graphics, frame, AsyncKind::OutOfBandPresentEnd));
-            mark(Kind::PresentEnd);
-            std::thread::sleep(std::time::Duration::from_millis(4));
-        }
-        let after_frames = low_latency(&device);
+            let after_frames = low_latency(&device);
 
-        let get_latency: GetLatencyFn = nv(GET_LATENCY);
-        let layout = std::alloc::Layout::new::<LatencyResult>();
-        let mut report = unsafe { Box::from_raw(std::alloc::alloc_zeroed(layout).cast::<LatencyResult>()) };
-        report.version = version::<LatencyResult>();
-        let latency_rc = unsafe { get_latency(device.as_raw(), &raw mut *report) };
-        let timed = report.frames.iter().filter(|f| f.frame != 0 && f.gpu_end > f.gpu_start && f.simulation_end > f.simulation_start).count();
-        let gpu_frame_us_max = report.frames.iter().map(|f| f.gpu_frame_us).max().unwrap_or(0);
-        println!(
-            "[reflex-silicon] after 120 frames GetSleepStatus={after_frames:?} sleep_refused={sleep_refused} marker_refused={marker_refused} GetLatency rc={latency_rc} frames_timed={timed} gpu_frame_us_max={gpu_frame_us_max}"
-        );
-        for (queue, kind, rc, count) in &async_status {
-            println!("[reflex-silicon] SetAsyncFrameMarker queue={queue} kind={kind:?} status={rc} count={count}");
-        }
+            let get_latency: GetLatencyFn = nv(GET_LATENCY);
+            // SAFETY: the C report contains only integer fields and arrays.
+            let mut report = Box::new(unsafe { std::mem::zeroed::<LatencyResult>() });
+            report.version = version::<LatencyResult>();
+            let latency_rc = unsafe { get_latency(device.as_raw(), &raw mut *report) };
+            let current = report.frames.iter().filter(|f| (first..first + 120).contains(&f.frame));
+            let timed = current.clone().filter(|f| f.gpu_end > f.gpu_start && f.simulation_end > f.simulation_start).count();
+            let gpu_frame_us_max = current.map(|f| f.gpu_frame_us).max().unwrap_or(0);
+            println!(
+                "[reflex-silicon] async_probe={async_probe} after 120 frames GetSleepStatus={after_frames:?} sleep_refused={sleep_refused} marker_refused={marker_refused} GetLatency rc={latency_rc} frames_timed={timed} gpu_frame_us_max={gpu_frame_us_max}"
+            );
+            for (queue, kind, rc, count) in &async_status {
+                println!("[reflex-silicon] SetAsyncFrameMarker queue={queue} kind={kind:?} status={rc} count={count}");
+            }
+            assert_eq!((sleep_refused, marker_refused), (0, 0), "Sleep / SetLatencyMarker refused per frame");
+            assert_eq!(latency_rc, 0, "GetLatency must return NVAPI_OK");
+            if async_probe {
+                assert_eq!(async_status.iter().map(|entry| entry.3).sum::<u32>(), 6 * 120);
+            }
+            if async_probe && async_status.iter().all(|entry| entry.2 != 0) {
+                eprintln!("[reflex-silicon] async markers refused, async latency unverified");
+            } else {
+                assert_eq!(after_frames, (0, true), "GetSleepStatus.bLowLatencyMode must be on after markers and presents");
+                assert!(timed > 0, "GetLatency must report timed frames");
+            }
+        };
+        run(1, false);
+        let tag = crate::nvapi::notify_out_of_band_queue(&present_q, crate::nvapi::OutOfBandQueue::Present);
+        println!("[reflex-silicon] NotifyOutOfBandCommandQueue(present)={tag:?}");
+        run(121, true);
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
-        assert_eq!((sleep_refused, marker_refused), (0, 0), "Sleep / SetLatencyMarker refused per frame");
-        assert_eq!(latency_rc, 0, "GetLatency must return NVAPI_OK");
-        if swap_chain.is_some() {
-            assert!(after_frames.1, "GetSleepStatus.bLowLatencyMode must be on after markers and presents");
-            assert!(timed > 0, "GetLatency must report timed frames");
-        }
+        assert_eq!(tag, Some(0), "out-of-band present queue registration failed");
     }
 }

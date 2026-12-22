@@ -6,15 +6,16 @@ The priorities are lower resident memory, consistent frame times in busy scenes,
 
 [Changes since the fork](CHANGELOG.md) · [TODO and roadmap](ROADMAP.md#todo) · [Runtime switches](docs/environment-variables.md) · [Original credits](CREDITS.md) · [GPL-3.0-or-later](LICENSE)
 
-> **Development build · 21 December 2026**
+> **P1 development build · 22 December 2026**
 >
-> The P0 build reached gameplay with Direct3D 12 validation enabled. All 18 original engine failures and all five original launcher failures passed. The [validation record](ROADMAP.md#validation-record) lists six additional environment-dependent results and their reruns. The [short PSO comparison](ROADMAP.md#first-use-pipeline-observations) recorded fewer omitted commands, while 1% low fell from 41.00 to 37.36 FPS. The cause of the longest frame and long-session stability remain open. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
+> The largest frame-time improvement occurred at [first use](docs/p1-performance.md#first-use). Across three paired runs with a learned history, private working set fell by 392 MiB on average and base FPS fell by 0.03. In a separate pair after the last pipeline addition, the decreases were 428 MiB and 0.84 FPS. The [P1 report](docs/p1-performance.md) records 1% lows, remaining draw omissions and validation limits. This repository distributes source code. You supply your own legally obtained title files and any required third-party runtime components.
 
 ## What changed
 
 | Area | LMBplus changes | Practical effect |
 |---|---|---|
 | System memory | Added a `bakes` graphics pipeline retention policy. The local profile combines it with existing drawn-pipeline history, bytecode eviction and a smaller decompression cache. | Keeps one-time draws available while reducing the number of compiled pipelines retained after warmup. |
+| Startup and frame pacing | Added 96 observed graphics keys, threshold logging for blocking waits and optional per-task cost histories. | More first uses can finish during startup when local recipes exist. |
 | Texture streaming | Groups upload parts by slice in place, iterates CPU copies without a temporary vector per slice and avoids unsuitable small-alignment requests for known tile shapes. | Removes temporary allocations from the upload path. GPU detiling remains configurable. |
 | View translation | Shares format checks, stores compact placed-view shapes and uses byte-offset RGB32 views where the device supports them. | Reduces metadata overhead and avoids overlapping heap placements on supported adapters. |
 | Rendering | Honors ordered resource transitions for raw reflection guides, preserves water depth and separates submissions when a later list reuses a texture after a sync-none barrier. | Addresses concrete Direct3D 12 validation errors in water, glass and ray-traced scenes. |
@@ -41,7 +42,8 @@ These are the conditions under which this revision was checked. They do not esta
 1. Keep the package separate from the original installation. Confirm that the title directory in `lmb.toml` belongs to your installation.
 2. Run `Start.cmd` for the tested Zen 5 configuration. The first launch can spend time rebuilding driver pipelines even with a populated disk cache.
 3. Open `larp-launcher.exe` to edit settings or press **F10** in game. The desktop launcher and the normal startup script share `lmb.toml`. The **Play** path through the GUI has separate preflight checks.
-4. To roll back, close the runtime and run `Baza.cmd`. It uses the original engine, its own configuration, data and cache. Saves diverge after the initial copy. Back up the active data directory before transferring progress.
+4. In the local P1 package, `Standard.cmd` starts the regular x64 build with the primary settings. `FPS.cmd` selects Balanced without Reflex. `Quality.cmd` selects Quality for both DLSS and RR with Boost. All three use the normal P1 save directory. Close the runtime before changing profiles.
+5. To roll back, close the runtime and run `Baza.cmd`. It uses the pre-P1 engine in the P1 package, its own configuration, data and cache. Saves diverge after the initial copy. Back up the active data directory before transferring progress.
 
 The package is a private local installation. The startup scripts, local configuration, DLLs, caches, captures and saves are excluded from this source distribution. An upstream updater can replace customized files. Install upstream releases separately.
 
@@ -83,8 +85,9 @@ The reference profile starts from High End PC with the Series X console setting.
 | `LARP_KEEP_DRAWN_PIPELINES` | `"1"` | Keep pipelines identified by previous draws. |
 | `LARP_KEEP_LASTING_PIPELINES` | `"bakes"` | Retain one-time baking work without keeping all blocking graphics pipelines. |
 | `LARP_INFLATE_CACHE_MB` | `"384"` | Limit the decompression cache to 384 MiB on the test system. |
+| `LARP_STATIC_VIEW_POOL` | `"64"` | Reuse empty CPU table storage between command lists in the local P1 Balanced profile. |
 
-These choices belong to the local profile. Removing a key restores the runtime's normal policy for that setting. The optional table pool, compiler-worker collection, two-hit cache admission and deferred list translation remain off in the prepared profile.
+Removing an override restores its normal policy. The global pool default is zero. Compiler collection, adaptive mip trimming, separate task cost histories, two-hit cache admission and deferred list translation stay off in this profile. See the [P1 report](docs/p1-performance.md) for individual trials.
 
 ### Trace a missing draw
 
@@ -93,6 +96,25 @@ For a short diagnostic run, set `LARP_TRACE_DIRECT_DROPS=1` and `LARP_LOG=info` 
 The `being_made` reason identifies a lookup that missed a pending pipeline. A failed pipeline, a missing handle and a failure during draw preparation have separate labels. The counter covers direct commands. Indirect execution has separate diagnostics. A missing command can affect a small part of an image even when the frame time is normal.
 
 ## Validation and measured results
+
+### P1 on a Ryzen 7 9800X3D and RTX 5090
+
+| Measurement | Before P1 | P1 |
+|---|---:|---:|
+| Private working set, mean of three runs | 10,401 MiB | 10,009 MiB |
+| Private commit, mean of three runs | 28,311 MiB | 28,024 MiB |
+| Base FPS, mean of three runs | 54.57 | 54.54 |
+| 1% low, mean of three runs | 41.06 FPS | 40.92 FPS |
+| p99, mean of three runs | 23.41 ms | 23.30 ms |
+| Mesh omissions, sum of three runs | 6 | 8 |
+| Separate first start with empty history, 1% low | 23.14 FPS | 41.68 FPS |
+| Separate first start with empty history, worst frame | 376.37 ms | 26.80 ms |
+
+These timings cover the 95-key build immediately before the final single-key change. The three pairs used the same five scenes, learned cache, HDR output and Reflex Boost. The two first starts used eight scenes and empty draw histories with recipes preserved. Driver state and visible objects varied. The [complete results](docs/p1-performance.md) include repeat starts, per-run ranges, latency and independent settings trials. The 64-table pool remains a local choice.
+
+The [final build with 96 additions](docs/p1-performance.md#final-night-mesh-check) recorded 41.64 FPS for its first-start 1% low and a worst interval of 33.71 ms. It missed six indexed commands on first use and none on repeat, with zero mesh omissions in both runs. In one additional learned-history pair, private working set was 10,392 MiB before P1 and 9,964 MiB after. Base FPS was 55.01 and 54.17, with 1% lows of 40.99 and 40.91 FPS. Neither side dropped a command.
+
+One separate run of the 95-key build with Reflex off reached 61.65 FPS and 45.46 FPS for the 1% low. In a separate marker comparison, disabling Reflex increased the median interval from simulation to GPU completion by 6.89 ms. The local package keeps Boost as its default.
 
 ### Confirmed checks
 
@@ -107,7 +129,7 @@ The `being_made` reason identifies a lookup that missed a pending pipeline. A fa
 | Memory accounting | A host-only 64 MiB allocation changed guest usage by 0 bytes. Allocating 16 guest pages raised it by 1,048,576 bytes. | Synthetic accounting probe. |
 | Layouts | All 96 constrained 2D Layout 2 cases and all 18 volume cases agreed with the local reference. | Tested cases only. Other formats, multisampling and mapping combinations need broader coverage. |
 
-### Preliminary performance measurements
+### Earlier preliminary performance measurements
 
 The table shows two comparisons used to choose the memory profile. **These are individual runs on intermediate builds.** The P0 gameplay check used the debug runtime and contributes no FPS, 1% low or RAM comparison. No sustained FPS increase has been established.
 
@@ -126,8 +148,9 @@ Each run started from a separate copy of the same warm cache. The scripted camer
 
 - A first driver pipeline build can stall or skip draws even with a warm application cache. Heavy city and ray-tracing tasks still dominate some long frames.
 - Direct list translation can miss water and glass guides in time for reconstruction. Deferred translation improved guide availability in instrumented runs. Its performance and latency trade-offs still need measurement.
-- Higher DLSS input resolutions improved some fine details in captures. Sparse non-finite motion samples and temporal instability still require investigation. No final image-quality uplift has been established.
-- The P0 gameplay log still contains D3D12 warnings 1356 (barrier-only command lists), 989 (feature queries) and 820 (clear values). See [P0 validation work](ROADMAP.md#p0-release-blockers) for the scope of the test reruns. AMD, Wine, live Frame Generation and long-session stability remain unverified here.
+- The Quality input reduced short brightness changes at night and increased them on the fast turn in one comparison. An additional night run detected four non-finite motion samples in one frame. That event and low coverage near foreground foliage still warrant investigation.
+- The final P1 Debug Layer run reported 39 warnings with ID 989, 11 with ID 1356 and two with ID 820. The engine's instrumented descriptor tracker separately flagged resource destruction while slots still described the objects. [Details and open checks](docs/p1-performance.md#descriptor-lifetime-remains-open) are in the P1 report.
+- The new measurements cover one Windows machine. AMD, Wine, live Frame Generation and long-session stability remain outside this P1 comparison.
 
 ## Origin, authors and license
 

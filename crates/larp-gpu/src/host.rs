@@ -15971,10 +15971,10 @@ impl Host {
         }
     }
 
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     // Count only synthetic global waits. Check the final submission after
     // every copy, prelude, title list and compaction command has been added.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn prepare_submission_lists<'a>(
         &self, runs: &[&'a HostList], stages: &mut slow_submit::Stages, batch: &mut Batch,
         settled: &mut std::time::Duration, this_submission: u64, queue: usize, own: bool, late: bool,
@@ -21875,6 +21875,11 @@ impl Meter {
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
+        #[cfg(feature = "diagnostics")]
+        {
+            crate::draw::static_view_stats::report();
+            crate::mips::report_residency();
+        }
         let dropped = crate::draw::take_dropped() as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;

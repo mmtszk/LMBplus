@@ -1773,6 +1773,8 @@ struct StaticViewStorage {
 
 impl Default for StaticViewStorage {
     fn default() -> Self {
+        #[cfg(feature = "diagnostics")]
+        static_view_stats::allocated();
         Self {
             generation: 1,
             sets: Box::new(std::array::from_fn(|_| StaticViewSet::default())),
@@ -1801,6 +1803,8 @@ impl StaticViewPool {
         if self.limit != 0 {
             let item = self.free.lock().unwrap_or_else(|e| e.into_inner()).pop();
             if let Some(item) = item {
+                #[cfg(feature = "diagnostics")]
+                static_view_stats::reused();
                 return item;
             }
         }
@@ -1818,13 +1822,17 @@ impl StaticViewPool {
         let mut free = self.free.lock().unwrap_or_else(|e| e.into_inner());
         if free.len() < self.limit {
             free.push(item);
+        } else {
+            #[cfg(feature = "diagnostics")]
+            static_view_stats::overflow();
         }
     }
 }
 
+static STATIC_VIEW_POOL: std::sync::OnceLock<StaticViewPool> = std::sync::OnceLock::new();
+
 fn static_view_pool() -> &'static StaticViewPool {
-    static POOL: std::sync::OnceLock<StaticViewPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| {
+    STATIC_VIEW_POOL.get_or_init(|| {
         // Zero retains the original list-local allocation for its next epoch.
         let limit = std::env::var("LARP_STATIC_VIEW_POOL")
             .ok()
@@ -1834,6 +1842,65 @@ fn static_view_pool() -> &'static StaticViewPool {
         tracing::info!(limit, "static views: idle CPU tables (LARP_STATIC_VIEW_POOL)");
         StaticViewPool::new(limit)
     })
+}
+
+/// Count only the two backing arrays. Descriptor heaps and resources stay
+/// with the lists. No counters or extra drop glue in the performance build.
+#[cfg(feature = "diagnostics")]
+pub(crate) mod static_view_stats {
+    use super::{STATIC_VIEW_CACHE_SETS, STATIC_VIEW_FAST_SETS, STATIC_VIEW_POOL, StaticViewFastSet, StaticViewSet, StaticViewStorage};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    const BYTES: u64 = (size_of::<StaticViewSet>() * STATIC_VIEW_CACHE_SETS
+        + size_of::<StaticViewFastSet>() * STATIC_VIEW_FAST_SETS) as u64;
+    static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+    static LIVE: AtomicU64 = AtomicU64::new(0);
+    static PEAK: AtomicU64 = AtomicU64::new(0);
+    static REUSED: AtomicU64 = AtomicU64::new(0);
+    static OVERFLOW: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn allocated() {
+        ALLOCATED.fetch_add(1, Relaxed);
+        PEAK.fetch_max(LIVE.fetch_add(1, Relaxed) + 1, Relaxed);
+    }
+
+    impl Drop for StaticViewStorage {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Relaxed);
+        }
+    }
+
+    pub(super) fn reused() {
+        REUSED.fetch_add(1, Relaxed);
+    }
+
+    pub(super) fn overflow() {
+        OVERFLOW.fetch_add(1, Relaxed);
+    }
+
+    pub(crate) fn report() {
+        let Some(pool) = STATIC_VIEW_POOL.get() else { return };
+        let Ok(spare) = pool.free.try_lock() else { return };
+        let idle = spare.len() as u64;
+        let live = LIVE.load(Relaxed);
+        drop(spare);
+        let allocated = ALLOCATED.load(Relaxed);
+        tracing::info!(
+            target: "larp_gpu::static_views",
+            limit = pool.limit, idle, held = live.saturating_sub(idle),
+            live_bytes = live * BYTES, peak_bytes = PEAK.load(Relaxed) * BYTES,
+            allocated, allocated_bytes = allocated * BYTES,
+            reused = REUSED.load(Relaxed), overflow = OVERFLOW.load(Relaxed),
+            "static view CPU table capacity"
+        );
+    }
+
+    #[test]
+    fn static_view_capacity_matches_both_backing_arrays() {
+        let storage = StaticViewStorage::default();
+        let actual = size_of_val(&*storage.sets) + size_of_val(&*storage.fast_sets);
+        assert_eq!(BYTES, actual as u64);
+    }
 }
 
 impl StaticViewStorage {
@@ -16154,17 +16221,39 @@ fn describe(view: Option<&View>) -> String {
             u64::from(d[10]) | u64::from(d[11]) << 32
         ),
         // The first four values, as a colour rectangle's constants are.
-        Some(View::Constant(address, size))
-            if *size >= 16 && crate::texture::committed(*address as *const u8, 16) =>
-        {
+        Some(View::Constant(address, size)) if *size >= 16 => {
+            // Committed CPU pages may still contain the old values after a GPU takeover.
+            if crate::regions::touches_taken(*address as usize, 16) {
+                return format!("Constant({address:#x}, {size}) GPU-owned");
+            }
             // Read through the kernel, not in place.
             let mut bytes = [0u8; 16];
-            crate::host::read_into(*address as *const u8, &mut bytes);
+            let src = *address as *const u8;
+            if !crate::texture::committed(src, bytes.len()) || !crate::host::read_into(src, &mut bytes) {
+                return format!("Constant({address:#x}, {size}) unavailable");
+            }
             let v: [f32; 4] = std::array::from_fn(|i| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap_or_default()));
             format!("Constant({address:#x}, {size}) {v:?}")
         }
         Some(v) => format!("{v:?}").chars().take(60).collect(),
     }
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+fn describe_constant_skips_partial_gpu_ownership_until_release() {
+    let values = [1.0f32, 2.0, 3.0, 4.0];
+    let address = values.as_ptr() as usize;
+    let view = View::Constant(address as u64, 16);
+    let before = describe(Some(&view));
+    assert!(before.ends_with("[1.0, 2.0, 3.0, 4.0]"), "{before}");
+    // Only the last byte overlaps. A check for complete containment would miss it.
+    assert!(crate::regions::take(address + 15, 1));
+    let during = describe(Some(&view));
+    assert!(crate::regions::untake(address + 15));
+    assert!(during.ends_with("GPU-owned"), "{during}");
+    assert_eq!(describe(Some(&view)), before);
+    std::hint::black_box(&values);
 }
 
 /// The console's own primitive topologies.
@@ -18377,6 +18466,43 @@ mod nvapi_views_tests {
             next.prune_heap(0x1234, 4);
             assert_eq!(next.live_count, 0);
         }
+    }
+
+    #[test]
+    fn concurrent_static_view_lists_never_share_live_tables_or_revive_old_handles() {
+        let pool = StaticViewPool::new(4);
+        let start = std::sync::Barrier::new(8);
+        let live = std::sync::Mutex::new(std::collections::HashSet::new());
+        std::thread::scope(|scope| {
+            for id in 0..8 {
+                let (pool, start, live) = (&pool, &start, &live);
+                scope.spawn(move || {
+                    let life = StaticViewLife { heap: (0x1234, 3), ..Default::default() };
+                    let keys = [ResolvedSlotKey::Staged(42)];
+                    let key = StaticViewFastKey::default();
+                    start.wait();
+                    for epoch in 0..128 {
+                        let storage = pool.take();
+                        let tag = storage.sets.as_ptr() as usize;
+                        assert!(live.lock().unwrap().insert(tag));
+                        let mut cache = StaticViewTableCache { storage: Some(storage), ..Default::default() };
+                        assert_eq!(cache.lookup(5, life, &[], &keys), None);
+                        assert_eq!(cache.fast_lookup(9, life, key), None);
+                        let handle = 1 + id * 128 + epoch;
+                        cache.insert(5, life, &[], &keys, handle);
+                        cache.fast_insert(9, life, key, handle);
+                        std::thread::yield_now();
+                        assert_eq!(cache.lookup(5, life, &[], &keys), Some(handle));
+                        assert_eq!(cache.fast_lookup(9, life, key), Some(handle));
+                        assert!(live.lock().unwrap().remove(&tag));
+                        cache.clear_with(pool);
+                        assert!(cache.storage.is_none());
+                    }
+                });
+            }
+        });
+        assert!(live.into_inner().unwrap().is_empty());
+        assert!(pool.free.into_inner().unwrap().len() <= 4);
     }
 
     #[test]

@@ -2,6 +2,16 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## Unreleased - P1 rendering and memory
+
+- Added 96 keys to the built-in graphics startup list after checking repeated omissions, slow blocking requests and recipe availability. The last key covered the same mesh variant in both a control and a candidate. This takes the list from 2,409 to 2,505. No translated shaders, native cache keys or draw wait limits changed.
+- Added optional blocking PSO wait traces keyed by draw history. Worker cleanup reports when each callback finishes.
+- Tested empty CPU view-table reuse across concurrent command lists. Added diagnostics for backing capacity and cumulative allocations. The local memory profile uses 64 idle tables. The runtime default stays unchanged.
+- Added optional per-task timing histories for dynamic subrender scheduling and an optional early trim policy for large idle mip read buffers. Added pool miss volume and diagnostic sampling of published mip detail. The alternative policies remain disabled by default.
+- Added HDR10 support to the numbered PNG capture path, reusing the existing SDR tone mapping. Tested the native and out-of-band Reflex measurement paths with real swap-chain work.
+- In diagnostics builds, `draw::describe` checks the whole 16-byte range before displaying constant values. Partial GPU ownership yields an ownership label. Failed reads no longer appear as zero values. Added a regression test for ownership of the final byte and subsequent release.
+- Restored the existing Zen 5 function-boundary regression check by keeping a function's attributes together. See [measurements and limitations](docs/p1-performance.md) for what changed on the test computer.
+
 ## Unreleased - D3D12 warnings
 
 - Add three street and night mesh PSO keys to the built-in draw history. With cached recipes, the renderer can prepare these pipelines before their first draw. See [first-use checks](ROADMAP.md#street-and-night-mesh-pipelines).

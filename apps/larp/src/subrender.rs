@@ -611,7 +611,7 @@ static UNLOCK_WAKE_READY: AtomicBool = AtomicBool::new(false);
 static mut LPT_PENDING_EVENTS: [usize; 16] = [0; 16];
 
 /// Lock-free EMA duration table (microseconds) for dynamic full-wave LPT.
-/// Slots `0..499` = mixed `(pid, fn_rva)` (or `pid & 0x7F` when `LARP_LPT_DYNAMIC_POP=0`);
+/// Slots `0..499` = hashed or registered `(pid, fn_rva)` (or `pid & 0x7F` when `LARP_LPT_DYNAMIC_POP=0`);
 /// `500..506` = split sub-phases.
 const EMA_LIGHT_A: usize = 500;
 const EMA_LIGHT_A2: usize = 501;
@@ -1032,7 +1032,7 @@ fn lpt_dynamic_pop_enabled() -> bool {
             std::env::var("LARP_LPT_DYNAMIC_POP").ok().as_deref().map(str::trim),
             Some("0" | "false" | "off" | "no")
         );
-        tracing::info!("perf: dynamic ready-aware subrender pop + collision-free EMA (LARP_LPT_DYNAMIC_POP) on={on}");
+        tracing::info!("perf: dynamic ready-aware subrender pop (LARP_LPT_DYNAMIC_POP) on={on}");
         on
     })
 }
@@ -1058,26 +1058,139 @@ fn lpt_ema_update(slot: usize, dt_us: u32) {
 }
 
 #[inline]
-fn lpt_ema_slot(phase: usize, base: usize, fn_ptr: usize, pid: u32) -> usize {
+fn separate_phase_costs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_LPT_SEPARATE_COSTS").as_deref() == Ok("1");
+        tracing::info!(on, "subrender: separate task cost histories (LARP_LPT_SEPARATE_COSTS)");
+        on
+    })
+}
+
+// Bind each learned cost to one (phase ID, function) pair for the lifetime of
+// the process. A busy table can fall back to the existing initial estimate.
+// Split lighting and scene phases have dedicated slots outside this table.
+static EMA_OWNERS: [AtomicU64; 499] = [const { AtomicU64::new(0) }; 499];
+
+#[inline]
+fn lookup_ema_slot(owners: &[AtomicU64; 499], pid: u32, fn_rva: usize) -> Option<usize> {
+    let key = (u64::from(pid) << 32) | u64::from(u32::try_from(fn_rva).ok()?);
+    if key == 0 {
+        return None;
+    }
+    let mut slot = pid as usize % owners.len();
+    for _ in 0..8 {
+        let owner = &owners[slot];
+        let mut found = owner.load(Ordering::Relaxed);
+        if found == 0 {
+            // Slots are never reassigned. The independent moving average may
+            // lag one sample, so the owner alone needs an atomic claim.
+            found = match owner.compare_exchange(0, key, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => key,
+                Err(other) => other,
+            };
+        }
+        if found == key {
+            return Some(slot);
+        }
+        // Keep nearby IDs apart when a phase has several functions.
+        slot += 128;
+        if slot >= owners.len() {
+            slot -= owners.len();
+        }
+    }
+    None
+}
+
+#[inline]
+fn hashed_ema_slot(pid: u32, fn_rva: usize) -> usize {
+    let h = ((pid as usize).wrapping_mul(0x9E37_79B9) ^ (fn_rva >> 4).wrapping_mul(0x85EB_CA6B)) >> 4;
+    h % EMA_OWNERS.len()
+}
+
+#[inline]
+fn lpt_ema_slot(phase: usize, base: usize, fn_ptr: usize, pid: u32) -> Option<usize> {
     if phase == (&raw const PART_A2_PHASE) as usize {
-        EMA_LIGHT_A2
+        Some(EMA_LIGHT_A2)
     } else if phase == (&raw const PART_B_PHASE) as usize {
-        EMA_LIGHT_B
+        Some(EMA_LIGHT_B)
     } else if phase == (&raw const PART_C_PHASE) as usize {
-        EMA_LIGHT_C
+        Some(EMA_LIGHT_C)
     } else if phase == (&raw const P11_B_PHASE) as usize {
-        EMA_P11_B
+        Some(EMA_P11_B)
     } else {
         let fn_rva = fn_ptr.wrapping_sub(base);
         if fn_rva == 0x015b_4aa0 && SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Relaxed) {
-            EMA_LIGHT_A
+            Some(EMA_LIGHT_A)
         } else if fn_rva == 0x0125_8ad0 && P11_SPLIT_ACTIVE_THIS_FRAME.load(Ordering::Relaxed) {
-            EMA_P11_A
-        } else if lpt_dynamic_pop_enabled() {
-            let h = ((pid as usize).wrapping_mul(0x9E37_79B9) ^ (fn_rva >> 4).wrapping_mul(0x85EB_CA6B)) >> 4;
-            h % 499
+            Some(EMA_P11_A)
+        } else if !lpt_dynamic_pop_enabled() {
+            Some((pid as usize) & 0x7F)
+        } else if separate_phase_costs() {
+            lookup_ema_slot(&EMA_OWNERS, pid, fn_rva)
         } else {
-            (pid as usize) & 0x7F
+            Some(hashed_ema_slot(pid, fn_rva))
+        }
+    }
+}
+
+#[cfg(test)]
+mod ema_slot_tests {
+    use super::*;
+
+    #[test]
+    fn different_phase_costs_do_not_overwrite_each_other() {
+        let owners = [const { AtomicU64::new(0) }; 499];
+        let pairs = [
+            ((40, 0x0055_7a90), (73, 0x00d6_06a0)),
+            ((68, 0x00d8_5520), (76, 0x00f0_8d20)),
+        ];
+        for ((a, f), (b, g)) in pairs {
+            assert_eq!(hashed_ema_slot(a, f), hashed_ema_slot(b, g));
+            let x = lookup_ema_slot(&owners, a, f).unwrap();
+            let y = lookup_ema_slot(&owners, b, g).unwrap();
+            assert_ne!(x, y);
+            assert_eq!(lookup_ema_slot(&owners, a, f), Some(x));
+        }
+    }
+
+    #[test]
+    fn concurrent_ema_slots_separate_colliding_phases_and_functions() {
+        let owners = [const { AtomicU64::new(0) }; 499];
+        let pairs = [
+            (40, 0x0055_7a90), (73, 0x00d6_06a0),
+            (68, 0x00d8_5520), (76, 0x00f0_8d20),
+            (67, 0x007e_8bf0), (67, 0x00c4_b6c0),
+            (67, 0x00fc_5720), (67, 0x00fd_2d80),
+        ];
+        let begin = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for shift in 0..8 {
+                let wait = &begin;
+                let table = &owners;
+                scope.spawn(move || {
+                    wait.wait();
+                    for i in 0..64 {
+                        let (pid, func) = pairs[(i + shift) % pairs.len()];
+                        let slot = lookup_ema_slot(table, pid, func).unwrap();
+                        assert!(slot < EMA_LIGHT_A);
+                        assert_eq!(table[slot].load(Ordering::Relaxed), (u64::from(pid) << 32) | func as u64);
+                    }
+                });
+            }
+        });
+        assert_eq!(owners.iter().filter(|v| v.load(Ordering::Relaxed) != 0).count(), pairs.len());
+    }
+
+    #[test]
+    fn saturated_ema_probes_fall_back_without_replacing_a_known_cost() {
+        let owners = [const { AtomicU64::new(0) }; 499];
+        let slots: Vec<_> = (1..=8).map(|i| lookup_ema_slot(&owners, 490, i).unwrap()).collect();
+        assert_eq!(lookup_ema_slot(&owners, 490, 9), None);
+        assert_eq!(lookup_ema_slot(&owners, 0, 0), None);
+        assert_eq!(lookup_ema_slot(&owners, 490, usize::MAX), None);
+        for (i, slot) in slots.into_iter().enumerate() {
+            assert_eq!(lookup_ema_slot(&owners, 490, i + 1), Some(slot));
         }
     }
 }
@@ -1267,8 +1380,8 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                                     0
                                 } else {
                                     let ema = if use_ema {
-                                        let slot = lpt_ema_slot(phase, base, fn_ptr, pid);
-                                        LPT_EMA_US[slot].load(Ordering::Relaxed)
+                                        lpt_ema_slot(phase, base, fn_ptr, pid)
+                                            .map_or(0, |slot| LPT_EMA_US[slot].load(Ordering::Relaxed))
                                     } else {
                                         0
                                     };
@@ -1486,8 +1599,8 @@ unsafe fn lpt_eval_phase(phase: usize, base: usize, use_ema: bool, weigh_blocked
         let fn_ptr = ((phase + 0x08) as *const usize).read();
         let pid = ((phase + 0x1C) as *const u32).read();
         let ema = if use_ema {
-            let slot = lpt_ema_slot(phase, base, fn_ptr, pid);
-            LPT_EMA_US[slot].load(Ordering::Relaxed)
+            lpt_ema_slot(phase, base, fn_ptr, pid)
+                .map_or(0, |slot| LPT_EMA_US[slot].load(Ordering::Relaxed))
         } else {
             0
         };
@@ -2934,7 +3047,7 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             if phase != 0 {
                 let fn_ptr = ((phase + 0x08) as *const usize).read();
                 let pid = ((phase + 0x1C) as *const u32).read();
-                ema_slot = Some(lpt_ema_slot(phase, base, fn_ptr, pid));
+                ema_slot = lpt_ema_slot(phase, base, fn_ptr, pid);
                 if phase == (&raw const PART_A2_PHASE) as usize {
                     light_kind = 5;
                 } else if phase == (&raw const PART_B_PHASE) as usize {
