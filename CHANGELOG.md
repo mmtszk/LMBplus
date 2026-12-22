@@ -2,6 +2,12 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## Unreleased
+
+Fixes ported from [VODKA](https://github.com/skuza-oss/vodka) (GPL-3.0-or-later). Shader translation and cache keys are unchanged, so existing caches are kept.
+
+- Lighting: with the lighting phase split across threads, the part that lights reflections now waits until the first part has set up their shared views. Without a mirror on screen it could set them itself in the middle of its pass, which can make building glass flicker at night (VODKA `7de8424`, cause traced by @Baboi2).
+
 ## 0.9.2 - 2026-12-22
 
 - Fixed updates failing with "File in use: bin\larp.exe" where the launcher selects a CPU-specific engine, such as Zen 5. The launcher kept the standard engine open for as long as its window was. Added a regression test.
