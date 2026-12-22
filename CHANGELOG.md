@@ -2,6 +2,11 @@
 
 This log covers changes maintained by LMBplus. Earlier releases, authors and the original build lineage are preserved in [CREDITS.md](CREDITS.md) and Git history.
 
+## 0.9.1 - 2026-12-22
+
+- The launcher checks this repository for updates and no longer falls back to the upstream project or its mirror. It reads `lmbplus-v*` release tags. Crash report links also open here.
+- Renamed the launcher to LMBplus in the window, setup, shortcuts and file properties. File names, `lmb.toml` and the cache location are unchanged. An existing desktop shortcut keeps its old name.
+
 ## 0.9.0 - 2026-12-22
 
 First LMBplus release with its own version number. It collects the work below since 0.8.1 RC1. Shader translation and the cache identifier are unchanged, so existing shader caches, settings and saves are kept.
