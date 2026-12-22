@@ -1102,6 +1102,11 @@ mod hw_tests {
     }
 
     fn read_all(host: &crate::host::Host, queue: &ID3D12CommandQueue, texture: &ID3D12Resource, layout: D3D12_BARRIER_LAYOUT, value: u8) -> Result<(), String> {
+        read_texels(host, queue, texture, layout, [value; 4])
+    }
+
+    /// Every target format here has four bytes a texel.
+    fn read_texels(host: &crate::host::Host, queue: &ID3D12CommandQueue, texture: &ID3D12Resource, layout: D3D12_BARRIER_LAYOUT, texel: [u8; 4]) -> Result<(), String> {
         let d = unsafe { texture.GetDesc() };
         let count = u32::from(d.MipLevels) * u32::from(d.DepthOrArraySize);
         let mut footprints = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); count as usize];
@@ -1167,7 +1172,7 @@ mod hw_tests {
                 for row in 0..rows[sub] as usize {
                     let start = footprint.Offset as usize + row * footprint.Footprint.RowPitch as usize;
                     let bytes = std::slice::from_raw_parts(base.add(start), row_bytes[sub] as usize);
-                    if let Some(i) = bytes.iter().position(|&b| b != value) {
+                    if let Some(i) = bytes.iter().enumerate().position(|(i, &b)| b != texel[i % 4]) {
                         bad = Some(format!("subresource {sub} row {row} byte {i} = {:#04x}", bytes[i]));
                         break 'all;
                     }
@@ -1362,5 +1367,130 @@ mod hw_tests {
             return;
         }
         check(true);
+    }
+
+    /// Clears the whole of `texture` to opaque black through a view of `format`.
+    fn clear_black(host: &crate::host::Host, queue: &ID3D12CommandQueue, texture: &ID3D12Resource, layout: D3D12_BARRIER_LAYOUT, format: DXGI_FORMAT) {
+        unsafe {
+            let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("allocator");
+            let list: ID3D12GraphicsCommandList7 = host
+                .device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None::<&ID3D12PipelineState>)
+                .and_then(|l: ID3D12GraphicsCommandList| l.cast())
+                .expect("list");
+            let rtv: ID3D12DescriptorHeap = host
+                .device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() })
+                .expect("RTV heap");
+            let slot = rtv.GetCPUDescriptorHandleForHeapStart();
+            barrier(
+                &list,
+                texture,
+                [D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_SYNC_RENDER_TARGET],
+                [D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_ACCESS_RENDER_TARGET],
+                [layout, D3D12_BARRIER_LAYOUT_RENDER_TARGET],
+                D3D12_TEXTURE_BARRIER_FLAG_NONE,
+            );
+            let view = target_view(format, 0, 1);
+            host.device.CreateRenderTargetView(texture, Some(&raw const view), slot);
+            list.ClearRenderTargetView(slot, &[0.0, 0.0, 0.0, 1.0], None);
+            barrier(
+                &list,
+                texture,
+                [D3D12_BARRIER_SYNC_RENDER_TARGET, D3D12_BARRIER_SYNC_NONE],
+                [D3D12_BARRIER_ACCESS_RENDER_TARGET, D3D12_BARRIER_ACCESS_NO_ACCESS],
+                [D3D12_BARRIER_LAYOUT_RENDER_TARGET, layout],
+                D3D12_TEXTURE_BARRIER_FLAG_NONE,
+            );
+            list.Close().expect("Close");
+            queue.ExecuteCommandLists(&[Some(list.cast().expect("command list"))]);
+            finish(host, queue);
+        }
+    }
+
+    /// `list::clear_rtv` swaps the linear view of an sRGB target for the
+    /// optimized one at opaque black. The linear view is the control: it
+    /// must warn, and both must store the same bytes.
+    #[test]
+    #[ignore = "requires D3D12 hardware and the debug layer"]
+    fn opaque_black_through_the_optimized_view_stores_the_linear_bytes_without_a_warning() {
+        let name = "placedrt::hw_tests::opaque_black_through_the_optimized_view_stores_the_linear_bytes_without_a_warning";
+        if in_child(name, true, &[("LARP_D3D12_DEBUG", "1"), ("LARP_PLACED_RT", "1")]) {
+            return;
+        }
+        larp_core::logging::init();
+        let host = crate::host::host().expect("D3D12 device");
+        assert!(host.debug_layer(), "needs the D3D12 debug layer");
+        let device = host.device10().expect("ID3D12Device10");
+        let messages = host.device.cast::<ID3D12InfoQueue>().expect("debug queue");
+        let queue: ID3D12CommandQueue = unsafe {
+            host.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+        }
+        .expect("test queue");
+        let layout = D3D12_BARRIER_LAYOUT_COMMON;
+        let clear = [DXGI_FORMAT_R8G8B8A8_UNORM_SRGB.0 as u32, 0, 0, 0, 1.0f32.to_bits()];
+        let d = desc(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, RT, 640, 360, 1, 1);
+        let texture = attempt(host, device, &d, layout.0 as u32, Some(&clear), &[DXGI_FORMAT_R8G8B8A8_UNORM], false).expect("placed target");
+        let mismatches = |format| {
+            fill_with_ones(host, &queue, &texture, layout);
+            unsafe { messages.ClearStoredMessages() };
+            clear_black(host, &queue, &texture, layout, format);
+            let ids: Vec<i32> = (0..unsafe { messages.GetNumStoredMessages() })
+                .map(|i| unsafe {
+                    let mut size = 0;
+                    messages.GetMessage(i, None, &mut size).expect("message size");
+                    let mut buffer = vec![0u64; size.div_ceil(8)];
+                    let message = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                    messages.GetMessage(i, Some(message), &mut size).expect("message");
+                    (*message).ID.0
+                })
+                .collect();
+            read_texels(host, &queue, &texture, layout, [0, 0, 0, 0xff]).expect("opaque black");
+            ids
+        };
+        let linear = mismatches(DXGI_FORMAT_R8G8B8A8_UNORM);
+        let optimized = mismatches(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        eprintln!("opaque black clear, message IDs: linear view {linear:?}, optimized view {optimized:?}");
+        assert_eq!(linear, [D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE.0]);
+        assert!(optimized.is_empty());
+    }
+
+    /// The cost of a placed target's initialization, recorded, run and
+    /// waited for as `zero_fill` does. A report, with no bound asserted.
+    #[test]
+    #[ignore = "requires D3D12 hardware; prints timings"]
+    fn zero_fill_cost_by_target_size() {
+        let name = "placedrt::hw_tests::zero_fill_cost_by_target_size";
+        if in_child(name, true, &[("LARP_D3D12_DEBUG", "0"), ("LARP_PLACED_RT", "1")]) {
+            return;
+        }
+        larp_core::logging::init();
+        let host = crate::host::host().expect("D3D12 device");
+        let device = host.device10().expect("ID3D12Device10");
+        let layout = D3D12_BARRIER_LAYOUT_COMMON.0 as u32;
+        let clear = [DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32, 0, 0, 0, 1.0f32.to_bits()];
+        for (width, height, slices) in [(512, 512, 1), (2000, 832, 1), (3440, 1440, 1), (3840, 2160, 1), (3840, 2160, 4)] {
+            let d = desc(DXGI_FORMAT_R8G8B8A8_UNORM, RT, width, height, slices, 1);
+            let texture = attempt(host, device, &d, layout, Some(&clear), &[], false).expect("placed target");
+            // Alternate the two, so clock changes reach both alike.
+            let mut took = [const { Vec::new() }; 2];
+            for round in 0..120 {
+                for (how, clear) in [None, Some(&clear)].into_iter().enumerate() {
+                    let from = Instant::now();
+                    assert!(zero_fill(host, &texture, layout, clear).is_ok());
+                    if round >= 20 {
+                        took[how].push(from.elapsed().as_secs_f64() * 1e6);
+                    }
+                }
+            }
+            let [view, copy] = took.map(|mut t| {
+                t.sort_by(f64::total_cmp);
+                (t[t.len() / 2], t[t.len() * 95 / 100])
+            });
+            eprintln!(
+                "zero fill {width}x{height}x{slices}: view clear p50 {:.0} us p95 {:.0} us, copied zeros p50 {:.0} us p95 {:.0} us",
+                view.0, view.1, copy.0, copy.1
+            );
+        }
     }
 }

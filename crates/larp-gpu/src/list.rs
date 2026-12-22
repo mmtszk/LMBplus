@@ -3316,6 +3316,34 @@ pub(crate) struct Rect {
     bottom: i32,
 }
 
+/// Black and opaque alpha encode identically in both RGBA8 views. Use
+/// the texture's optimized view only for that clear, never for a draw or
+/// for a midtone whose stored bytes depend on the transfer function.
+fn opaque_black_srgb_clear(
+    resource: i32, view: i32, optimized: Option<u32>, stored: Option<[f32; 4]>, color: [f32; 4],
+) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8G8B8A8_UNORM as LINEAR, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB as SRGB,
+    };
+    resource == SRGB.0 && view == LINEAR.0 && optimized == Some(SRGB.0 as u32)
+        && color == [0.0, 0.0, 0.0, 1.0] && stored == Some(color)
+}
+
+#[test]
+fn srgb_clear_requires_an_exact_opaque_black_match() {
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let gray = [0.5, 0.5, 0.5, 1.0];
+    assert!(opaque_black_srgb_clear(29, 28, Some(29), Some(black), black));
+    for (resource, view, optimized) in [(27, 28, Some(29)), (28, 29, Some(28)), (29, 29, Some(29)),
+        (29, 28, Some(28)), (29, 28, None)] {
+        assert!(!opaque_black_srgb_clear(resource, view, optimized, Some(black), black));
+    }
+    assert!(!opaque_black_srgb_clear(29, 28, Some(29), None, black));
+    assert!(!opaque_black_srgb_clear(29, 28, Some(29), Some(gray), black));
+    assert!(!opaque_black_srgb_clear(29, 28, Some(29), Some(gray), gray));
+    assert!(!opaque_black_srgb_clear(29, 28, Some(29), Some([0.0; 4]), [0.0; 4]));
+}
+
 extern "system" fn clear_rtv(
     this: This,
     handle: u64,
@@ -3328,12 +3356,12 @@ extern "system" fn clear_rtv(
     else {
         return;
     };
-    let (Some((texture, bounds)), Some(host)) = (
-        crate::resource::host_resource_with_bounds(record.resource),
-        crate::host::host(),
-    ) else {
+    let (Some(copy), Some(host)) = (crate::resource::host_copy(record.resource), crate::host::host()) else {
         return;
     };
+    let texture = &copy.texture;
+    let desc = copy.desc();
+    let bounds = (u32::from(desc.MipLevels).max(1), u32::from(desc.DepthOrArraySize).max(1));
     // SAFETY: the title passes four floats (null is tolerated).
     let Some(color) = (unsafe { color.as_ref() }) else {
         return;
@@ -3354,7 +3382,13 @@ extern "system" fn clear_rtv(
     #[cfg(feature = "diagnostics")]
     crate::passrec::clear(list, record.resource as usize, || format!("colour to {color:?}, {count} rectangles"));
     const RENDER_TARGET: u32 = 0x4;
-    let rtv = host.rtv_with_bounds(0, Some(texture), Some(bounds), record.desc().as_ref());
+    let mut view = record.desc();
+    if let Some(v) = &mut view
+        && opaque_black_srgb_clear(desc.Format.0, v.Format.0, copy.clear_format(), copy.clear_color(), *color)
+    {
+        v.Format = desc.Format;
+    }
+    let rtv = host.rtv_with_bounds(0, Some(texture), Some(bounds), view.as_ref());
     let _scope = list.recording_scope();
     crate::barriers::flush(list);
     list.mark_work();
