@@ -45,12 +45,15 @@ mod tests {
     fn the_master_build_seeds_its_frontier_draws_and_every_quad_was_drawn() {
         let drawn = keys(XBOX_SERIES_MASTER.drawn);
         let quads = keys(XBOX_SERIES_MASTER.quads);
-        assert_eq!((drawn.len(), quads.len()), (2409, 283));
+        assert_eq!((drawn.len(), quads.len()), (2412, 283));
         for key in [
             "06ba65ad98f8c462e33f8f6006340679",
+            "0ec4e1a2be9b91c835c91b0db306b37e",
+            "22946a27a78c5d8607de6dab56b159d2",
             "52612755527071cf913d65143cc28f76",
             "7b3dc0e7016b37754c56fb44fd2b374a",
             "8f0f8ded4045544b7e9da631a2bcde4f",
+            "b16c285cc7ffeea890acc7fb5287596f",
             "d20e01d8357e8e82ce74a453243b32ef",
             "ea51693becb621945afa2bd812168245",
             "fe82fb68eae0270d80818df967132d79",
