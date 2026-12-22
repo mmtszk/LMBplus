@@ -597,6 +597,10 @@ pub(crate) struct ReadPoolSummary {
 /// counts the size class capacity requested on misses, excluding reuse.
 pub(crate) fn read_pool_summary() -> ReadPoolSummary {
     let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    summarize_pool(&pool)
+}
+
+fn summarize_pool(pool: &Pool) -> ReadPoolSummary {
     ReadPoolSummary {
         idle_blocks: pool.free.iter().map(VecDeque::len).sum(),
         idle_bytes: pool.bytes,
@@ -828,6 +832,66 @@ struct Mips {
 }
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
+
+#[cfg(any(feature = "diagnostics", test))]
+#[derive(Default)]
+struct Residency {
+    first: [u32; 5],
+    absent: u32,
+    waiting: u32,
+    incomplete: u32,
+}
+
+#[cfg(any(feature = "diagnostics", test))]
+impl Residency {
+    fn observe(&mut self, shown: Option<u32>, target: u32, whole: bool) {
+        if let Some(level) = shown {
+            self.first[level.min(4) as usize] += 1;
+            self.waiting += u32::from(level > target);
+            self.incomplete += u32::from(!whole);
+        } else {
+            self.absent += 1;
+        }
+    }
+}
+
+#[test]
+fn mip_residency_counts_published_detail_before_pending_upgrades() {
+    let mut sample = Residency::default();
+    sample.observe(None, 0, false);
+    sample.observe(Some(0), 2, true);
+    sample.observe(Some(3), 0, false);
+    sample.observe(Some(7), 7, true);
+    assert_eq!(sample.first, [1, 0, 0, 1, 1]);
+    assert_eq!((sample.absent, sample.waiting, sample.incomplete), (1, 1, 1));
+}
+
+/// Sample the level actually published to the title. A requested upgrade
+/// may still have outstanding reads. Never wait for the streaming lock.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn report_residency() {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("LARP_MIP_RESIDENCY_STATS").as_deref() == Ok("1")) {
+        return;
+    }
+    let mut sample = Residency::default();
+    {
+        let Ok(guard) = MIPS.try_lock() else { return };
+        let Some(mips) = guard.as_ref() else { return };
+        for r in mips.slots.iter().filter_map(|s| s.record.as_ref()) {
+            sample.observe(r.shown.as_ref().map(|s| s.0), r.target, r.shown_whole);
+        }
+    }
+    let Residency { first, absent, waiting, incomplete } = sample;
+    let Ok(pool) = POOL.try_lock().map(|p| summarize_pool(&p)) else { return };
+    tracing::info!(
+        mip0 = first[0], mip1 = first[1], mip2 = first[2], mip3 = first[3], mip4_plus = first[4],
+        absent, waiting, incomplete,
+        idle_bytes = pool.idle_bytes, trimmed = pool.trimmed, hits = pool.hits,
+        misses = pool.misses, missed_bytes = pool.missed_bytes,
+        "mips: first published level per handle"
+    );
+}
 
 thread_local! {
     static HELD_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
