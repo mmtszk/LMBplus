@@ -6348,6 +6348,19 @@ impl State {
             .find(|h| h.index(handle).is_some())
     }
 
+    /// Remembers the two colour textures the hair resolve reads.
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note_with(|| {
+                crate::hairtables::VIEWS_AT.map(|at| {
+                    let handle = first.checked_add(at)?;
+                    self.heap_of(handle)?;
+                    crate::descriptor::view(handle)
+                })
+            });
+        }
+    }
+
     /// Keep the failed step for attribution without a second host lookup.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> Result<(), DirectDrop> {
         if crate::pipeline::is_skipped(self.pipeline as This) {
@@ -8738,6 +8751,9 @@ impl State {
         if !p.compute {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
+        }
+        if p.needs.hair_resolve {
+            self.note_hair_tables();
         }
         let use_bind_plan = bind_plan_enabled();
         let read_only = crate::perf_flags::store_provenance() && p.uber.is_none() && !p.stages.is_empty()
@@ -14198,6 +14214,9 @@ impl State {
                 p.compute, p.mesh, self.topology
             ));
             return dropped(Reason::PipelineMismatch);
+        }
+        if p.needs.hair_resolve {
+            self.note_hair_tables();
         }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find_held(arguments, len, Asker::Indirect) else {

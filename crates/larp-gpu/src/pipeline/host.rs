@@ -1029,12 +1029,15 @@ pub(crate) struct TitleNeeds {
     /// and instances the distant window culling dispatch wrote
     /// (skuza-oss/vodka#3340, #4360 there by @BUZZARDGTA and @Obuk0).
     pub(crate) window_mask: bool,
+    /// The hair resolve (`crate::hairtables`).
+    pub(crate) hair_resolve: bool,
 }
 
 impl TitleNeeds {
     fn of<'a>(programs: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
         programs.fold(Self::default(), |n, (stage, hash)| Self {
             window_mask: n.window_mask || (stage == "pixel" && hash == "a09dcf112c9345a7"),
+            hair_resolve: n.hair_resolve || (stage == "compute" && crate::hairtables::resolves(hash)),
         })
     }
 
@@ -3605,18 +3608,21 @@ mod tests {
     }
 
     #[test]
-    fn title_needs_tell_the_distant_windows() {
+    fn title_needs_tell_the_distant_windows_and_the_hair_resolve() {
         let of = |p: &[(&str, &str)]| TitleNeeds::of(p.iter().copied());
         for geometry in ["vertex", "mesh"] {
             let n = of(&[(geometry, "1111111111111111"), ("pixel", "a09dcf112c9345a7")]);
-            assert!(n.window_mask);
+            assert!(n.window_mask && !n.hair_resolve);
             assert!(n.window_mask_wait(|| true) && !n.window_mask_wait(|| false));
         }
-        let others: [&[(&str, &str)]; 4] = [
+        assert!(of(&[("compute", "1c8165626a581de4")]).hair_resolve);
+        let others: [&[(&str, &str)]; 6] = [
             &[],
             &[("compute", "a09dcf112c9345a7")],
             &[("vertex", "a09dcf112c9345a7")],
             &[("vertex", "1111111111111111"), ("pixel", "a09dcf112c9345a6")],
+            &[("pixel", "1c8165626a581de4")],
+            &[("compute", "9a33a94e28209a2f")],
         ];
         for programs in others {
             let n = of(programs);
