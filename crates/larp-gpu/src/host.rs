@@ -13766,6 +13766,15 @@ impl Host {
             match item {
                 Late::Run(mut flight) => {
                     last = flight.number;
+                    #[cfg(feature = "diagnostics")]
+                    if crate::shows::lifetime_trace() && flight.t4_fence == 0 && flight.fence != 0 {
+                        let stamp = QueueFence { queue: flight.queue, value: flight.fence };
+                        // SAFETY: the flight owns a signal on this live host queue.
+                        let complete = stamp.reached(|q| unsafe { self.fences[q].GetCompletedValue() });
+                        for &i in &flight.order {
+                            flight.lists[i].trace_dynamic_completion(complete);
+                        }
+                    }
                     for (run, &i) in flight.order.iter().enumerate() {
                         crate::cardzones::layers_landed(&mut flight.layers, run, flight.sent_at);
                         read_backs(flight.lists[i].host());

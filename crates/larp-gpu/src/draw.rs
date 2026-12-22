@@ -2249,6 +2249,13 @@ impl State {
             self.local_dispatched = 0;
         }
     }
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn trace_dynamic_completion(&self, complete: bool) {
+        for &(heap, first, n) in &self.dynamic {
+            crate::descriptor::trace_dynamic_completion(heap, first, n, complete);
+        }
+    }
+
     /// The list's submission has run (submissions are waited for): the
     /// dynamic slots its lists and root views took, and what those slots
     /// show, are given back, not kept until the title resets the list.
@@ -10491,6 +10498,8 @@ impl State {
         if n_copies > 0
             && let Some(h) = crate::host::host()
         {
+            #[cfg(feature = "diagnostics")]
+            crate::shows::copied_from(&copy_srcs[..n_copies]);
             // SAFETY: every source handle lies in a non-shader-visible CPU descriptor heap
             // whose backing descriptors stay immutable across this synchronous call, and every
             // destination handle lies in `[first, first + alloc_slots)` of our shader-visible heap.

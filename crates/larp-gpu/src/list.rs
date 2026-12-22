@@ -1433,6 +1433,13 @@ pub(crate) struct Detached {
 }
 
 impl Detached {
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn trace_dynamic_completion(&self, complete: bool) {
+        if let Some(state) = self._state.as_ref() {
+            state.trace_dynamic_completion(complete);
+        }
+    }
+
     pub(crate) fn host(&self) -> &crate::host::HostList {
         &self.host
     }

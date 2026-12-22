@@ -19,7 +19,7 @@
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource};
 
 #[cfg(feature = "diagnostics")]
-pub(crate) use on::{WHAT, gone, heap, line, listed, stale_any};
+pub(crate) use on::{WHAT, copied_from, gone, heap, landed, lifetime_trace, line, listed, releasing, stale_any};
 
 /// The descriptor at `at` was written by `by`: a view of `object`, or one
 /// of no host object (a null view, a constant view, a structure's).
@@ -50,6 +50,95 @@ mod on {
         object: usize,
         by: &'static str,
         frame: u64,
+        lifetime: Lifetime,
+    }
+
+    /// The queue observation belongs to this write only. Never transfer it
+    /// to a replacement descriptor, even one showing the same object.
+    #[derive(Clone, Copy, Default)]
+    struct Lifetime {
+        landed: Option<bool>,
+        released: bool,
+        shadow: bool,
+    }
+
+    impl Lifetime {
+        fn observe_landing(&mut self, complete: bool) {
+            // A late sample cannot certify a slot previously given back.
+            if !self.released {
+                self.landed = Some(self.landed.unwrap_or(true) && complete);
+            }
+        }
+
+        fn class(self) -> usize {
+            match (self.released, self.shadow, self.landed) {
+                (false, _, _) => 0,
+                (true, true, _) => 1,
+                (true, false, None) => 2,
+                (true, false, Some(false)) => 3,
+                (true, false, Some(true)) => 4,
+            }
+        }
+    }
+
+    pub(crate) fn lifetime_trace() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| larp_core::switch::on("LARP_DESCRIPTOR_LIFETIME"))
+    }
+
+    /// The relay sampled the actual queue fence behind this detached
+    /// recording. A missing sample (synchronous or abandoned list) stays
+    /// unknown. Record observations only, never decide when to free a slot.
+    pub(crate) fn landed(handles: impl Iterator<Item = usize>, complete: bool) {
+        let mut guard = record();
+        let Some(r) = guard.as_mut() else { return };
+        for at in handles {
+            if let Some(s) = r.shown.get_mut(&at) {
+                s.lifetime.observe_landing(complete);
+            }
+        }
+    }
+
+    pub(crate) fn releasing(handles: impl Iterator<Item = usize>, shadow: bool) {
+        if !lifetime_trace() { return; }
+        let mut guard = record();
+        let Some(r) = guard.as_mut() else { return };
+        for at in handles {
+            if let Some(s) = r.shown.get_mut(&at) {
+                s.lifetime.released = true;
+                s.lifetime.shadow = shadow;
+            }
+        }
+    }
+
+    static SOURCES: AtomicU64 = AtomicU64::new(0);
+    static AFTER_RELEASE: AtomicU64 = AtomicU64::new(0);
+    static AFTER_DESTRUCTION: AtomicU64 = AtomicU64::new(0);
+
+    /// Inspect CPU sources of staged and static descriptor copies before
+    /// the device call. Do not mark the source rewritten or clear stale binds.
+    pub(crate) fn copied_from(sources: &[super::D3D12_CPU_DESCRIPTOR_HANDLE]) {
+        if !lifetime_trace() { return; }
+        let (mut released, mut stale) = (0u64, 0u64);
+        {
+            let guard = record();
+            let Some(r) = guard.as_ref() else { return };
+            for src in sources {
+                released += u64::from(r.shown.get(&src.ptr).is_some_and(|s| s.lifetime.released));
+                stale += u64::from(r.stale.contains_key(&src.ptr));
+            }
+        }
+        let before = SOURCES.fetch_add(sources.len() as u64, Relaxed);
+        if released + stale != 0 {
+            AFTER_RELEASE.fetch_add(released, Relaxed);
+            AFTER_DESTRUCTION.fetch_add(stale, Relaxed);
+            if AFTER_RELEASE.load(Relaxed) + AFTER_DESTRUCTION.load(Relaxed) <= SAID_MOST {
+                tracing::error!(released, stale, "descriptor copy from a released or destroyed source");
+            }
+        }
+        if before == 0 || before >> 20 != (before + sources.len() as u64) >> 20 {
+            tracing::info!(sources = before + sources.len() as u64, "descriptor copy audit");
+        }
     }
 
     /// A descriptor that shows a destroyed object.
@@ -153,7 +242,7 @@ mod on {
                 STALE.store(r.stale.len(), Relaxed);
                 N[N_REWRITTEN].fetch_add(1, Relaxed);
             }
-            let old = if raw == 0 { r.shown.remove(&at) } else { r.shown.insert(at, Shown { object: raw, by, frame }) };
+            let old = if raw == 0 { r.shown.remove(&at) } else { r.shown.insert(at, Shown { object: raw, by, frame, lifetime: Lifetime::default() }) };
             if old.is_some_and(|o| o.object == raw) {
                 return;
             }
@@ -195,6 +284,7 @@ mod on {
     pub(crate) fn gone(object: usize, shape: &str) {
         let frame = crate::frame::current();
         let mut said = Vec::new();
+        let mut classes = [0usize; 5];
         {
             let mut guard = record();
             let Some(r) = guard.as_mut() else { return };
@@ -209,11 +299,20 @@ mod on {
             N[N_SLOTS].fetch_add(at.len() as u64, Relaxed);
             let shape: std::sync::Arc<str> = shape.into();
             for (at, s) in at {
+                classes[s.lifetime.class()] += 1;
                 r.shown.remove(&at);
                 said.push(format!("{}, written {} in frame {}", place(&r.heaps, at), s.by, s.frame));
                 r.stale.insert(at, Stale { shape: shape.clone(), by: s.by, frames: [s.frame, frame], said: false });
             }
             STALE.store(r.stale.len(), Relaxed);
+        }
+        if lifetime_trace() {
+            tracing::info!(
+                frame, no_release = classes[0], shadow = classes[1], unknown = classes[2],
+                incomplete = classes[3], complete = classes[4], sources = SOURCES.load(Relaxed),
+                released_copies = AFTER_RELEASE.load(Relaxed), stale_copies = AFTER_DESTRUCTION.load(Relaxed),
+                "descriptor lifetime audit"
+            );
         }
         static SAID: AtomicU64 = AtomicU64::new(0);
         if SAID.fetch_add(1, Relaxed) < SAID_MOST {
@@ -278,6 +377,27 @@ mod on {
                 said.join("; ")
             );
         }
+    }
+
+    #[test]
+    fn lifetime_requires_queue_evidence_and_release_for_the_same_write() {
+        let mut life = Lifetime::default();
+        life.observe_landing(true);
+        assert_eq!(life.class(), 0);
+        life.released = true;
+        assert_eq!(life.class(), 4);
+        life.landed = Some(false);
+        assert_eq!(life.class(), 3);
+        life.landed = None;
+        life.observe_landing(true);
+        assert_eq!(life.class(), 2);
+        life.shadow = true;
+        assert_eq!(life.class(), 1);
+        let mut mixed = Lifetime::default();
+        mixed.observe_landing(false);
+        mixed.observe_landing(true);
+        mixed.released = true;
+        assert_eq!(mixed.class(), 3);
     }
 
     /// The report's line: the counts since the start and the stale

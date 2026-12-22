@@ -2388,6 +2388,10 @@ impl HostHeap {
         let Some(at) = first.checked_sub(self.dynamic_base) else {
             return;
         };
+        #[cfg(feature = "diagnostics")]
+        if n != 0 && at < self.dynamic && n <= self.dynamic - at {
+            crate::shows::releasing((0..n).map(|i| self.cpu(first + i).ptr), false);
+        }
         if let Some(pool) = &self.fast_pool {
             let mut inline: [Option<ID3D12Resource>; 8] = Default::default();
             let mut inline_len = 0usize;
